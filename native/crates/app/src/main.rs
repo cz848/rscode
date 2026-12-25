@@ -856,7 +856,18 @@ fn window_options(prepared: &PreparedWindow, ui: Option<windows_state::UiState>,
     // The workbench draws its own title bar, as the reference does with window.titleBarStyle custom (on Linux the
     // desktop draws it under `native`).
     let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
-    let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
+    let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| {
+        // AppKit's `zoom:` on a full-size-content-view window shrinks the frame 20 points on both axes.
+        let bounds = if cfg!(target_os = "macos") {
+            match bounds {
+                WindowBounds::Maximized(bounds) => WindowBounds::Windowed(bounds),
+                other => other,
+            }
+        } else {
+            bounds
+        };
+        (Some(display), bounds)
+    });
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
     // KWin's ext-background-effect draws the blur under the theme's translucent colors.
