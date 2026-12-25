@@ -38,7 +38,7 @@ Visitors arrive from GitHub, Hacker News or a shared link, on a desktop or lapto
 
 ## Brand Commitments
 
-Name: RSCode. Tagline in the README: "Visual Studio Code, rebuilt in Rust". App icon: `port/assets/icon.png`. Voice in the README: plain statements, exact numbers, no superlatives. License: Apache-2.0, the port by Artur Rok, derived from VS Code by Microsoft (MIT).
+Name: RSCode. Tagline in the README: "Visual Studio Code, rebuilt in Rust". App icon: `port/assets/icon.png`. Voice in the README: plain statements, exact numbers, no superlatives. License: MITNC-1.1 for this fork; upstream RSCode by Artur Rok is Apache-2.0, derived from VS Code by Microsoft (MIT).
 
 ## Evidence on Hand
 

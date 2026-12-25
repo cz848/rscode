@@ -37,7 +37,7 @@ function build(product: Record<string, unknown> | null = stable, umask?: string)
 test.skipIf(skip)('the header names the package, its version, arch and dependencies, without Microsoft', () => {
 	const { code, query } = build();
 	expect(code).toBe(0);
-	expect(query('--qf', '%{NAME} %{VERSION} %{ARCH} %{LICENSE}')).toBe(`rscode 1.150.0.1 ${rpmArch} Apache-2.0`);
+	expect(query('--qf', '%{NAME} %{VERSION} %{ARCH} %{LICENSE}')).toBe(`rscode 1.150.0.1 ${rpmArch} LicenseRef-MITNC-1.1`);
 	expect(query('--qf', '%{RELEASE}')).toMatch(/^\d+$/);
 	const requires = query('--requires').trim().split('\n');
 	expect(requires.some(dependency => dependency.startsWith('libc.so.6'))).toBe(true);

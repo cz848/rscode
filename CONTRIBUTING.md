@@ -61,4 +61,4 @@ port/tools/build/fetch-ghostty-zig-packages
 
 ## License
 
-Contributions are licensed under the [Apache License 2.0](LICENSE.txt) of the project.
+Contributions are licensed under the [MIT + No Capture License 1.1](LICENSE.txt) of this fork; inherited upstream code stays under the [Apache License 2.0](LICENSE-APACHE.txt).

@@ -38,7 +38,7 @@ test.skipIf(skip)('PKGINFO names the package, its version, arch and dependencies
 	expect(info).toContain('pkgname = rscode\n');
 	expect(info).toMatch(/^pkgver = 1\.150\.0\.1-\d+$/m);
 	expect(info).toContain(`arch = ${pacmanArch}\n`);
-	expect(info).toContain('license = Apache-2.0\n');
+	expect(info).toContain('license = LicenseRef-MITNC-1.1\n');
 	for (const dependency of ['ca-certificates', 'curl', 'glibc', 'webkit2gtk-4.1', 'xdg-utils']) {
 		expect(info).toContain(`depend = ${dependency}\n`);
 	}

@@ -4,7 +4,7 @@
 <component type="desktop">
 	<id>@@DESKTOP_NAME@@.desktop</id>
 	<metadata_license>MIT</metadata_license>
-	<project_license>Apache-2.0</project_license>
+	<project_license>LicenseRef-MITNC-1.1</project_license>
 	<name>@@NAME_LONG@@</name>
 	<url type="homepage">https://github.com/rokartur/rscode</url>
 	<summary>Visual Studio Code, rebuilt in Rust</summary>

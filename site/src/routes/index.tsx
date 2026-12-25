@@ -151,7 +151,7 @@ function Page() {
             <a href={latest} className="text-fg/70 underline-offset-3 hover:underline">
               All downloads
             </a>{" "}
-            · Free and open source, Apache-2.0. Extensions from Open VSX.
+            · Source-available, MITNC-1.1. Extensions from Open VSX.
           </p>
         </section>
 

@@ -269,7 +269,7 @@ native/target/release/rscode
 
 ## License
 
-[Apache-2.0](LICENSE.txt): the port by Artur Rok, derived from VS Code by Microsoft, whose MIT notice [NOTICE.txt](NOTICE.txt) keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
+[MITNC-1.1](LICENSE.txt): this fork's changes are licensed under the MIT + No Capture License 1.1, a source-available license (not OSI open source). RSCode upstream by Artur Rok stays under [Apache-2.0](LICENSE-APACHE.txt); it is derived from VS Code by Microsoft, whose MIT notice [NOTICE.txt](NOTICE.txt) keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
 
 <sub>Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft.</sub>
 

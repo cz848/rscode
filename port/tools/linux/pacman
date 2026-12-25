@@ -85,7 +85,7 @@ try {
 		'packager = RSCode <rokartur@users.noreply.github.com>',
 		`size = ${installedSize}`,
 		`arch = ${pacmanArch}`,
-		'license = Apache-2.0',
+		'license = LicenseRef-MITNC-1.1',
 		...depends.map(dependency => `depend = ${dependency}`),
 	].join('\n') + '\n';
 	writeFileSync(join(root, '.PKGINFO'), pkginfo, { mode: 0o644 });

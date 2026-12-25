@@ -1,7 +1,8 @@
 RSCode
 Copyright (c) 2026 - present Artur Rok
 
-Licensed under the Apache License, Version 2.0 (LICENSE.txt).
+RSCode upstream is licensed under the Apache License, Version 2.0 (LICENSE-APACHE.txt).
+This fork's changes are licensed under the MIT + No Capture License 1.1 (MITNC-1.1, LICENSE.txt).
 
 RSCode is derived from Visual Studio Code, whose code it keeps under the MIT License below.
 
