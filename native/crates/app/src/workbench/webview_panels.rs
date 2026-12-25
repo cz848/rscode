@@ -1268,10 +1268,21 @@ pub(super) fn keystroke(data: &Value) -> Option<Keystroke> {
     let key = data["key"].as_str()?;
     let key = if let Some(letter) = code.strip_prefix("Key") {
         // `code` names the key of a US layout. `keyCode` follows the layout, also a Cyrillic one, whose `key` is no
-        // Latin letter. A key that types no letter (AZERTY's `,` on `KeyM`) has its char as `key`.
-        match data["keyCode"].as_u64() {
-            Some(key_code @ 65..=90) => char::from(key_code as u8).to_ascii_lowercase().to_string(),
-            _ if key.len() == 1 && !key.starts_with(|char: char| char.is_ascii_alphanumeric()) => key.to_owned(),
+        // Latin letter. So does a key that types punctuation, as AZERTY's `,` on `KeyM`: with Shift its `key` is `?`,
+        // but it stays the comma key.
+        match data["keyCode"].as_u64().unwrap_or_default() {
+            key_code @ 65..=90 => char::from(key_code as u8).to_ascii_lowercase().to_string(),
+            186 => ";".into(),
+            187 => "=".into(),
+            188 => ",".into(),
+            189 => "-".into(),
+            190 => ".".into(),
+            191 => "/".into(),
+            192 => "`".into(),
+            219 => "[".into(),
+            220 => "\\".into(),
+            221 => "]".into(),
+            222 => "'".into(),
             _ => letter.to_ascii_lowercase(),
         }
     } else if let Some(digit) = code.strip_prefix("Digit") {
@@ -1337,7 +1348,11 @@ mod tests {
         assert_eq!(parsed("q", "KeyA", 81), "q");
         assert_eq!(parsed("z", "KeyW", 90), "z");
         assert_eq!(parsed(",", "KeyM", 188), ",");
+        assert_eq!(parsed("?", "KeyM", 188), ",", "with Shift");
         assert_eq!(parsed("m", "Semicolon", 77), "m");
+        // Dvorak
+        assert_eq!(parsed("'", "KeyQ", 222), "'");
+        assert_eq!(parsed(">", "KeyE", 190), ".", "with Shift");
         // Russian
         assert_eq!(parsed("ф", "KeyA", 65), "a");
         assert_eq!(parsed("ф", "KeyA", 0), "a");
