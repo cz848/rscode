@@ -94,6 +94,18 @@ fn the_quick_input_stays_open_while_the_window_is_inactive(cx: &mut TestAppConte
     cx.update(|window, cx| window.blur(cx));
     cx.run_until_parked();
     assert!(!shown(cx), "a real focus out hides it");
+
+    // quickInputService.ts `ignoreFocusOut`.
+    workbench.update(cx, |workbench, _| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.update_setting("workbench.quickOpen.closeOnFocusLost", serde_json::json!(false));
+    });
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-p"));
+    assert!(shown(cx));
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    assert!(shown(cx), "closeOnFocusLost off keeps it open");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
