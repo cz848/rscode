@@ -115,7 +115,7 @@ fn the_product_stores_are_the_setting_default() {
     assert_eq!(property.schema["default"], product["extensionStores"]);
     let (stores, problems) = Stores::from_settings(&StoreSettings { product: Some(&product["extensionStores"]), ..StoreSettings::default() }, VERSION);
     assert!(problems.is_empty());
-    assert_eq!(ids(stores.enabled()), ["open-vsx", "zed-community"]);
+    assert_eq!(ids(stores.enabled()), ["open-vsx", "zed-community", "ms-marketplace"]);
     let catalog = stores.get("zed-community").unwrap();
     assert_eq!(catalog.url, zed::CATALOG_URL);
     let found = stores.installable_extension("zed.catppuccin", None, false, Some(&catalog.id)).unwrap();
@@ -126,6 +126,8 @@ fn the_product_stores_are_the_setting_default() {
     assert!(Stores::new(vec![disabled], VERSION).installable_extension("zed.catppuccin", None, false, Some(&catalog.id)).is_err());
     assert_eq!(stores.get("open-vsx").unwrap().origin, Origin::Product);
     assert_eq!(stores.get("open-vsx").unwrap().verify, Verify::Gallery);
+    assert_eq!(stores.get("ms-marketplace").unwrap().origin, Origin::Product);
+    assert_eq!(stores.get("ms-marketplace").unwrap().verify, Verify::None);
 }
 
 #[test]

@@ -109,7 +109,7 @@ fn gallery() -> String {
 
 /// The product's Open VSX moved to `open_vsx`, and the user's Mirror at `mirror`.
 fn both(open_vsx: String, mirror: String) -> serde_json::Value {
-    json!([{ "id": "open-vsx", "url": open_vsx }, { "id": "mirror", "name": "Mirror", "type": "vscode", "url": mirror }, { "id": "zed-community", "enabled": false }])
+    json!([{ "id": "open-vsx", "url": open_vsx }, { "id": "mirror", "name": "Mirror", "type": "vscode", "url": mirror }, { "id": "zed-community", "enabled": false }, { "id": "ms-marketplace", "enabled": false }])
 }
 
 /// The bundled Zed index can be searched without a configured registry.
@@ -160,7 +160,7 @@ fn an_unreachable_store_has_an_error_row_and_retry_asks_it_again(cx: &mut gpui::
 /// With every store disabled a search says so and offers Manage Stores; an `@store:` of a disabled store finds nothing.
 #[gpui::test]
 fn no_enabled_store_offers_manage_stores(cx: &mut gpui::TestAppContext) {
-    let (_fixture, workbench, cx) = workbench_on_stores("none", json!([{ "id": "open-vsx", "enabled": false }, { "id": "zed-community", "enabled": false }]), cx);
+    let (_fixture, workbench, cx) = workbench_on_stores("none", json!([{ "id": "open-vsx", "enabled": false }, { "id": "zed-community", "enabled": false }, { "id": "ms-marketplace", "enabled": false }]), cx);
     let message = |workbench: &Workbench| (workbench.extensions_viewlet.panes[0].no_stores, workbench.extensions_viewlet.panes[0].message.as_ref().map(|(_, message)| message.clone()));
     search(&workbench, cx, "toml");
     assert_eq!(workbench.read_with(cx, |workbench, _| message(workbench)), (true, Some(super::super::extensions_view::NO_STORES.to_owned())));
@@ -208,7 +208,7 @@ fn product_store_priority_is_staged_and_survives_toggling(cx: &mut gpui::TestApp
     move_store(&workbench, cx, "Zed Community", "Move Up");
     workbench.update_in(cx, |workbench, window, cx| {
         let input = workbench.quick_inputs.current().unwrap();
-        assert_eq!(input.order.len(), 2);
+        assert_eq!(input.order.len(), 3);
         assert_eq!(input.rows[input.order[0]].item.label, "Zed Community");
         assert_eq!(input.active_handles(), [input.rows[input.order[0]].item.handle]);
         workbench.hide_quick_input_by_id(input.id, window, cx);
@@ -220,9 +220,9 @@ fn product_store_priority_is_staged_and_survives_toggling(cx: &mut gpui::TestApp
     move_store(&workbench, cx, "Open VSX", "Move Down");
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.with_current_quick_input(window, cx, |input| input.accept_from_ui())));
     cx.run_until_parked();
-    assert_eq!(stores_setting(&workbench, cx), json!([{ "id": "zed-community" }, { "id": "open-vsx", "enabled": false }]));
+    assert_eq!(stores_setting(&workbench, cx), json!([{ "id": "zed-community" }, { "id": "open-vsx", "enabled": false }, { "id": "ms-marketplace", "enabled": false }]));
     accept_manage_stores(&workbench, cx, &[0, 1]);
-    assert_eq!(stores_setting(&workbench, cx), json!([{ "id": "zed-community" }, { "id": "open-vsx" }]));
+    assert_eq!(stores_setting(&workbench, cx), json!([{ "id": "zed-community" }, { "id": "open-vsx" }, { "id": "ms-marketplace", "enabled": false }]));
     workbench.read_with(cx, |workbench, _| {
         let stores = workbench.configured_stores();
         assert_eq!(stores.enabled().map(|store| store.id.as_str()).collect::<Vec<_>>(), ["zed-community", "open-vsx"]);
@@ -265,7 +265,7 @@ fn manage_stores_enables_the_checked_stores_and_the_views_follow(cx: &mut gpui::
         let rows: Vec<_> = input.order.iter().map(|row| (input.rows[*row].item.label.clone(), input.rows[*row].item.buttons.len())).collect();
         (input.title.clone(), input.custom_label.clone(), input.selected_handles(), rows)
     });
-    assert_eq!(shown, (Some("Manage Stores".into()), Some("Add Store...".into()), vec![0, 1], vec![("Open VSX".to_owned(), 1), ("Mirror".to_owned(), 3), ("Zed Community".to_owned(), 1)]));
+    assert_eq!(shown, (Some("Manage Stores".into()), Some("Add Store...".into()), vec![0, 1], vec![("Open VSX".to_owned(), 1), ("Mirror".to_owned(), 3), ("Zed Community".to_owned(), 2), ("Visual Studio Marketplace".to_owned(), 1)]));
     workbench.update_in(cx, |workbench, window, cx| {
         drop(workbench.with_current_quick_input(window, cx, |input| {
             input.set_selected_items(&[0]);
@@ -286,11 +286,11 @@ fn manage_stores_keeps_an_untouched_setting_empty(cx: &mut gpui::TestAppContext)
     let settings_file = fixture.dir.join("data/User/settings.json");
     let before = std::fs::read_to_string(&settings_file).unwrap();
     assert!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.panes.is_empty()), "no view asks the product's Open VSX");
-    accept_manage_stores(&workbench, cx, &[0, 1]);
+    accept_manage_stores(&workbench, cx, &[0, 1, 2]);
     assert_eq!(std::fs::read_to_string(&settings_file).unwrap(), before);
-    accept_manage_stores(&workbench, cx, &[1]);
+    accept_manage_stores(&workbench, cx, &[1, 2]);
     assert_eq!(stores_setting(&workbench, cx), json!([{ "id": "open-vsx", "enabled": false }]));
-    accept_manage_stores(&workbench, cx, &[0, 1]);
+    accept_manage_stores(&workbench, cx, &[0, 1, 2]);
     assert_eq!(stores_setting(&workbench, cx), serde_json::Value::Null);
     assert!(!std::fs::read_to_string(&settings_file).unwrap().contains(SETTING));
 }
@@ -330,7 +330,7 @@ fn removing_a_store_with_installed_extensions_asks_first(cx: &mut gpui::TestAppC
     });
     assert_eq!(dialog, ("Remove the store 'Mirror'?".into(), Some("1 extension of this profile installed from it stays installed and won't update.".into())));
     cx.run_until_parked();
-    assert_eq!(stores_setting(&workbench, cx).as_array().unwrap().iter().map(|store| store["id"].clone()).collect::<Vec<_>>(), [json!("open-vsx"), json!("zed-community")]);
+    assert_eq!(stores_setting(&workbench, cx).as_array().unwrap().iter().map(|store| store["id"].clone()).collect::<Vec<_>>(), [json!("open-vsx"), json!("zed-community"), json!("ms-marketplace")]);
 }
 
 /// Add Store... with `url`: the URL step, the probe, the name step with `name` typed, and the confirmation's message
@@ -383,7 +383,7 @@ fn add_store_probes_names_and_confirms(cx: &mut gpui::TestAppContext) {
     let (message, detail, proposed) = add_store(&workbench, cx, &url, "Local");
     assert_eq!((message.as_str(), detail, proposed.as_deref()), ("Extensions from 'Local' run with your user rights. Only add stores you trust.", None, Some("127.0.0.1")));
     assert_eq!(stores_setting(&workbench, cx), json!([{ "id": "open-vsx", "enabled": false }, { "id": "127-0-0-1", "name": "Local", "type": "vscode", "url": url }]));
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.stores.enabled().map(|store| store.name.clone()).collect::<Vec<_>>()), ["Zed Community", "Local"]);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.stores.enabled().map(|store| store.name.clone()).collect::<Vec<_>>()), ["Zed Community", "Visual Studio Marketplace", "Local"]);
 }
 
 /// A store whose extensions carry no signature joins with `verify: "none"` only after a confirmation that names the
@@ -473,7 +473,7 @@ fn manage_stores_writes_only_a_change_of_the_listed_stores(cx: &mut gpui::TestAp
     assert_eq!(std::fs::read_to_string(&settings_file).unwrap(), before);
     accept_manage_stores(&workbench, cx, &[1]);
     let written = stores_setting(&workbench, cx);
-    assert_eq!((written[0]["enabled"].clone(), written[1].get("enabled").cloned(), written[3].clone()), (json!(false), None, json!({ "id": "broken", "type": "other", "url": "https://broken.example" })));
+    assert_eq!((written[0]["enabled"].clone(), written[1].get("enabled").cloned(), written[4].clone()), (json!(false), None, json!({ "id": "broken", "type": "other", "url": "https://broken.example" })));
 }
 
 /// A view rebuilt while its query is out drops the answer to the earlier query: a store search lists its rows once,
@@ -557,7 +557,7 @@ fn adding_a_zed_registry_merges_search_and_installs_from_the_filtered_row(cx: &m
     use exthost::stores::test_support::{serve_zed, zed_package, zed_row};
 
     let (url, _) = serve_zed(vec![zed_row("toml", "1.1.0", &["grammars"], None)], vec![(("toml".into(), "1.1.0".into()), zed_package("toml", "1.1.0"))]);
-    let (fixture, workbench, cx) = workbench_on_stores("zed-registry", json!([{ "id": "open-vsx", "url": gallery() }]), cx);
+    let (fixture, workbench, cx) = workbench_on_stores("zed-registry", json!([{ "id": "open-vsx", "url": gallery() }, { "id": "ms-marketplace", "enabled": false }]), cx);
     let (_, warning, _) = add_store(&workbench, cx, &url, "Zed Extensions");
     assert!(warning.unwrap().contains("without a signature check"));
     let settings = stores_setting(&workbench, cx);

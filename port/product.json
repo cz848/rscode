@@ -443,6 +443,13 @@
 			"type": "zed",
 			"url": "https://github.com/zed-industries/extensions",
 			"verify": "none"
+		},
+		{
+			"id": "ms-marketplace",
+			"name": "Visual Studio Marketplace",
+			"type": "vscode",
+			"url": "https://marketplace.visualstudio.com/_apis/public/gallery",
+			"verify": "none"
 		}
 	],
 	"portBuiltInExtensions": [

@@ -91,7 +91,7 @@ The signature is not upstream's scheme. Upstream checks a PKCS#7 signature chain
 
 ## Stores
 
-The setting `extensions.stores` (application scope, so a workspace cannot add a store) lists the stores beside the product's, each `{ id, name, type, url, enabled, verify }`. The defaults are Open VSX (`open-vsx`) and Zed Community (`zed-community`). `port/product.json` `extensionStores` holds the same list, and `the_product_stores_are_the_setting_default` keeps the two equal. `exthost/src/stores/mod.rs::Stores::from_settings` builds the stores:
+The setting `extensions.stores` (application scope, so a workspace cannot add a store) lists the stores beside the product's, each `{ id, name, type, url, enabled, verify }`. The defaults are Open VSX (`open-vsx`), Zed Community (`zed-community`) and Visual Studio Marketplace (`ms-marketplace`, with `verify: "none"`). `port/product.json` `extensionStores` holds the same list, and `the_product_stores_are_the_setting_default` keeps the two equal. `exthost/src/stores/mod.rs::Stores::from_settings` builds the stores:
 
 | Question | Answer | Where |
 |---|---|---|
