@@ -272,10 +272,14 @@ impl Workbench {
         if self.quick_inputs.focus.contains_focused(window, cx) {
             return;
         }
-        if self.quick_inputs.current().is_some_and(|input| !input.ignore_focus_out) && self.setting("workbench.quickOpen.closeOnFocusLost") != false {
+        let Some(input) = self.quick_inputs.current() else { return };
+        if !input.ignore_focus_out && self.setting("workbench.quickOpen.closeOnFocusLost") != false {
             self.hide_quick_input(false, window, cx);
             self.flush_quick_input_events(window, cx);
+            return;
         }
+        // quickInputController.ts `previousFocusElement`: it stays open, and gives the focus back to the control that took it.
+        self.quick_inputs.previous_focus = window.focused(cx);
     }
 
     /// Runs `change` on the shown input, then delivers what it fired.
@@ -440,6 +444,7 @@ impl Workbench {
         };
         let widget = div()
             .id("quick-input-widget")
+            .debug_selector(|| "quick-input-widget".into())
             .absolute()
             // quickInput.css `-webkit-app-region: no-drag`: the widget can lie over the title bar.
             .occlude()
