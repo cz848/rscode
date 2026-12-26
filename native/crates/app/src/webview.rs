@@ -146,6 +146,13 @@ fn pre_dir_on(app_root: &Path, os: Os) -> PathBuf {
 }
 
 impl Webview {
+    #[cfg(all(test, target_os = "windows"))]
+    pub(crate) fn for_focus_test(got_focus: Rc<std::cell::Cell<Option<u64>>>, keyboard: Rc<std::cell::Cell<bool>>) -> Self {
+        let native = Native::for_focus_test(got_focus, keyboard);
+        let resources = Rc::new(Resources { id: String::new(), pre_dir: PathBuf::new(), roots: RefCell::default(), events: futures::channel::mpsc::unbounded().0 });
+        Self { native, resources, pending: None }
+    }
+
     /// A hidden webview over `window` loading the host page; `origin` is the webview's `this.origin`, the salt of its host name.
     pub fn new(window: &gpui::Window, id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
         let resources = Rc::new(Resources { id: id.to_string(), pre_dir, roots: RefCell::new(roots), events });
@@ -296,6 +303,14 @@ impl Webview {
         self.native.has_keyboard()
     }
 
+    /// Consume a WebView2 focus transition that a newer GPUI focus request has not superseded.
+    pub fn take_native_focus(&self, _window: &gpui::Window) -> bool {
+        #[cfg(target_os = "windows")]
+        return self.native.take_native_focus(_window);
+        #[cfg(not(target_os = "windows"))]
+        false
+    }
+
     /// webviewFindWidget.ts `reveal`: the find widget over the host page's top right, its input focused. `styles` is
     /// `theme_data`; `icons` the arrow-up, arrow-down and close codicons as SVG markup.
     pub fn show_find(&self, styles: &Value, icons: [String; 3]) {
@@ -349,12 +364,6 @@ impl Resources {
         if let Some(event) = host_message(&self.id, text) {
             let _ = self.events.unbounded_send(event);
         }
-    }
-
-    /// Reports a host page channel the native view knows of before the page does.
-    #[cfg(target_os = "windows")]
-    fn report(&self, channel: &str) {
-        let _ = self.events.unbounded_send(WebviewEvent { id: self.id.clone(), channel: channel.into(), data: Value::Null, read: None });
     }
 
     /// Validates a `vscode-webview://` host page path inside `pre_dir`, rejecting drive, UNC, and parent segments.

@@ -8,6 +8,10 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::sync::{LazyLock, Once, OnceLock};
+
+use gpui::{Bounds, IntoElement, Pixels, Styled, Window, canvas, px};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 pub use std::rc::Rc as Retained;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -27,6 +31,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetParent, GetWindowLongW, IsChild, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -63,8 +69,11 @@ fn runtime_installed() -> bool {
 }
 
 /// The child window a WebView2 controller fills, and the controller once WebView2 made it.
+#[derive(Default)]
 pub struct Host {
     hwnd: HWND,
+    /// WebView2 gained focus since the last panel update, before the page's focus poll.
+    got_focus: Rc<Cell<Option<u64>>>,
     controller: RefCell<Option<ICoreWebView2Controller>>,
     webview: RefCell<Option<ICoreWebView2>>,
     /// The frame last set, in the parent's physical pixels.
@@ -108,6 +117,85 @@ impl Host {
         }
     }
 
+    /// Tells WebView2 the top-level window moved (`WM_MOVE`) so popups/selects stay anchored.
+    pub(super) fn notify_parent_window_position_changed(&self) {
+        if let Some(controller) = &*self.controller.borrow() {
+            // SAFETY: a live controller on its thread.
+            let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
+        }
+    }
+
+    /// Whether the host window or a window inside it, WebView2's, has the keyboard.
+    fn has_keyboard(&self) -> bool {
+        // SAFETY: plain window queries.
+        unsafe {
+            let focused = GetFocus();
+            !focused.is_invalid() && (focused == self.hwnd || IsChild(self.hwnd, focused).as_bool())
+        }
+    }
+
+    /// Cuts `overlays`, in the physical pixels of GPUI's window `parent`, out of the child window, which draws above
+    /// GPUI. While any is open the child is disabled, so Windows gives its mouse input to GPUI, where a press beside
+    /// the overlay closes it. No overlays undo both.
+    fn cut_out(&self, parent: HWND, overlays: &[RECT]) {
+        let frame = self.frame.get().unwrap_or_default();
+        let cut = (!overlays.is_empty()).then(|| {
+            let mut origin = [POINT::default()];
+            // SAFETY: both windows are alive and of this thread.
+            unsafe { MapWindowPoints(Some(parent), Some(self.hwnd), &mut origin) };
+            let [POINT { x, y }] = origin;
+            let boxes = overlays.iter().map(|rect| RECT { left: rect.left + x, top: rect.top + y, right: rect.right + x, bottom: rect.bottom + y });
+            (RECT { left: 0, top: 0, right: frame.right - frame.left, bottom: frame.bottom - frame.top }, boxes.collect::<Vec<_>>())
+        });
+        if *self.cut.borrow() == cut {
+            return;
+        }
+        if cut.is_some() && self.has_keyboard() {
+            // SAFETY: GPUI's window, alive while its webviews are.
+            let _ = unsafe { SetFocus(Some(parent)) };
+        }
+        // SAFETY: the child window is this host's; a notebook's sits in a clip window of this thread, which would take
+        // the input its disabled child leaves.
+        unsafe {
+            let _ = EnableWindow(self.hwnd, cut.is_none());
+            if let Ok(clip) = GetParent(self.hwnd)
+                && clip != parent
+            {
+                let _ = EnableWindow(clip, cut.is_none());
+            }
+        }
+        match &cut {
+            Some((window, boxes)) => set_region(self.hwnd, &[*window], boxes),
+            // SAFETY: as in `move_to`; no region shows the whole window.
+            None => _ = unsafe { SetWindowRgn(self.hwnd, None, true) },
+        }
+        self.cut.replace(cut);
+    }
+}
+
+/// Fills an overlay's box, its 1px border too, and marks it for `cut_overlays`.
+pub fn overlay_box() -> impl IntoElement {
+    canvas(|bounds, window, _| OVERLAYS.with_borrow_mut(|overlays| overlays.push((gpui_hwnd(window), physical(window, bounds)))), |_, _, _, _| {}).absolute().inset(px(-1.))
+}
+
+/// In a window's root: cuts the overlays of the frame out of the window's webviews. It runs in paint, after the
+/// prepaint that placed the webviews and marked the overlays.
+pub fn cut_overlays() -> impl IntoElement {
+    canvas(|_, _, _| {}, |_, _, window, _| cut_out_of_webviews(gpui_hwnd(window))).absolute().size_0()
+}
+
+fn cut_out_of_webviews(parent: HWND) {
+    let (here, elsewhere): (Vec<_>, Vec<_>) = OVERLAYS.take().into_iter().partition(|(window, _)| *window == parent);
+    OVERLAYS.set(elsewhere);
+    let overlays: Vec<RECT> = here.into_iter().map(|(_, rect)| rect).collect();
+    let hosts: Vec<Rc<Host>> = HOSTS.with_borrow_mut(|hosts| {
+        hosts.retain(|host| host.upgrade().is_some_and(|host| !host.closed.get()));
+        hosts.iter().filter_map(Weak::upgrade).collect()
+    });
+    for host in hosts {
+        // SAFETY: a plain window query; the host is not closed, so its window is alive.
+        if unsafe { IsChild(parent, host.hwnd) }.as_bool() {
+            host.cut_out(parent, &overlays);
         }
     }
 }
@@ -123,6 +211,8 @@ fn fit(controller: &ICoreWebView2Controller, frame: RECT) {
 
 pub(super) struct Native {
     host: Rc<Host>,
+    #[cfg(test)]
+    test_keyboard: Option<Rc<Cell<bool>>>,
     /// GPUI's window, which gets the keyboard back.
     parent: HWND,
 }
@@ -130,10 +220,24 @@ pub(super) struct Native {
 impl Native {
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
         let parent = gpui_hwnd(window);
-        let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), cut: RefCell::default(), closed: Cell::default() });
+        let host = Rc::new(Host { hwnd: child_window(parent), ..Host::default() });
         HOSTS.with_borrow_mut(|hosts| hosts.push(Rc::downgrade(&host)));
-        create(host.clone(), resources, url);
-        Native { host, parent }
+        create(host.clone(), resources, url, window.focus_request_generation_reader());
+        Native {
+            host,
+            parent,
+            #[cfg(test)]
+            test_keyboard: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_focus_test(got_focus: Rc<Cell<Option<u64>>>, keyboard: Rc<Cell<bool>>) -> Self {
+        Self { host: Rc::new(Host { got_focus, ..Host::default() }), parent: HWND::default(), test_keyboard: Some(keyboard) }
+    }
+
+    pub(super) fn take_native_focus(&self, window: &Window) -> bool {
+        self.host.got_focus.take() == Some(window.focus_request_generation())
     }
 
     pub(super) fn view(&self) -> View {
@@ -160,6 +264,12 @@ impl Native {
 
     /// Gives the keyboard back to GPUI's window.
     pub(super) fn release_keyboard(&self) {
+        self.host.got_focus.set(None);
+        #[cfg(test)]
+        if let Some(keyboard) = &self.test_keyboard {
+            keyboard.set(false);
+            return;
+        }
         if self.has_keyboard() {
             // SAFETY: GPUI's window, alive while its webviews are.
             let _ = unsafe { SetFocus(Some(self.parent)) };
@@ -167,6 +277,10 @@ impl Native {
     }
 
     pub(super) fn has_keyboard(&self) -> bool {
+        #[cfg(test)]
+        if let Some(keyboard) = &self.test_keyboard {
+            return keyboard.get();
+        }
         self.host.has_keyboard()
     }
 
@@ -210,6 +324,10 @@ impl Drop for Native {
     fn drop(&mut self) {
         self.release_keyboard();
         self.host.closed.set(true);
+        #[cfg(test)]
+        if self.test_keyboard.is_some() {
+            return;
+        }
         self.host.webview.take();
         if let Some(controller) = self.host.controller.take() {
             // SAFETY: the controller is this webview's; Close releases its handlers and browser process share.
@@ -221,7 +339,7 @@ impl Drop for Native {
 }
 
 /// Makes the environment, then the controller in `host`, then loads `url` once the bridge script is in place.
-fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
+fn create(host: Rc<Host>, resources: Rc<Resources>, url: String, focus_request_generation: impl Fn() -> u64 + 'static) {
     let folder = data_folder();
     let created = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
         result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
@@ -235,7 +353,7 @@ fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
             result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
             let controller = controller.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
             let cleanup = controller.clone();
-            attach(&host, &controller_environment, controller, resources, url).inspect_err(|error| {
+            attach(&host, &controller_environment, controller, resources, url, focus_request_generation).inspect_err(|error| {
                 eprintln!("[webview] WebView2: {error}");
                 // SAFETY: `attach` failed before storing `controller`; close it on WebView2's thread so it does not leak.
                 let _ = unsafe { cleanup.Close() };
@@ -272,7 +390,7 @@ fn data_folder() -> HSTRING {
     }
 }
 
-fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICoreWebView2Controller, resources: Rc<Resources>, url: String) -> windows::core::Result<()> {
+fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICoreWebView2Controller, resources: Rc<Resources>, url: String, focus_request_generation: impl Fn() -> u64 + 'static) -> windows::core::Result<()> {
     // SAFETY: WebView2 calls on GPUI's main thread, the thread of every object here.
     unsafe {
         if host.closed.get() {
@@ -296,21 +414,11 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
         }
         let mut token = 0;
         let host_hwnd = host.hwnd;
-        // The host page polls its focus every 250 ms (index.html `trackFocus`). A render before that poll gave the
-        // keyboard back to GPUI, which still had a focused element (`update_webview_panels`), and the poll missed the
-        // short focus: with a render at least every 250 ms a click never left the webview the keyboard.
-        let focused = resources.clone();
+        // Close releases this handler. Record the transition without re-entering GPUI from COM.
+        let got_focus = host.got_focus.clone();
         controller.add_GotFocus(
             &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                focused.report("did-focus");
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        let blurred = resources.clone();
-        controller.add_LostFocus(
-            &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                blurred.report("did-blur");
+                got_focus.set(Some(focus_request_generation()));
                 Ok(())
             })),
             &mut token,
@@ -606,6 +714,10 @@ fn respond(environment: &ICoreWebView2Environment, args: &ICoreWebView2WebResour
 
 /// Shows `view` over `bounds`, in GPUI window coordinates.
 pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>, _cx: &mut gpui::App) {
+    #[cfg(test)]
+    if view.hwnd.is_invalid() {
+        return;
+    }
     view.move_to(physical(window, bounds));
     view.set_visible(true);
 }
@@ -685,11 +797,25 @@ impl ClipView {
     }
 }
 
+/// Shows and hit-tests `hwnd` inside `rects` only, less `holes`, all in its coordinates.
+fn set_region(hwnd: HWND, rects: &[RECT], holes: &[RECT]) {
+    // SAFETY: GDI regions this function owns until SetWindowRgn takes the combined one; if SetWindowRgn fails (returns 0), we free it.
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        let combine = |rect: &RECT, mode| {
+            let part = CreateRectRgn(rect.left, rect.top, rect.right, rect.bottom);
+            CombineRgn(Some(region), Some(region), Some(part), mode);
+            let _ = DeleteObject(part.into());
+        };
+        for rect in rects {
+            combine(rect, RGN_OR);
         }
         for hole in holes {
             combine(hole, RGN_DIFF);
         }
-        SetWindowRgn(hwnd, Some(region), true);
+        if SetWindowRgn(hwnd, Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+        }
     }
 }
 
@@ -748,5 +874,116 @@ fn gpui_hwnd(window: &Window) -> HWND {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Graphics::Gdi::{GetWindowRgn, PtInRegion, RGN_ERROR};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::WS_POPUP;
+
+    use super::*;
+
+    #[test]
+    fn an_overlay_shows_through_the_webview_and_presses_beside_it_reach_gpui() {
+        // SAFETY: windows and a region of this test, on its thread, destroyed at its end.
+        unsafe {
+            let parent = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), PCWSTR::null(), WS_POPUP, 0, 0, 800, 600, None, None, None, None).unwrap();
+            let host = Rc::new(Host { hwnd: child_window(parent), ..Host::default() });
+            HOSTS.with_borrow_mut(|hosts| hosts.push(Rc::downgrade(&host)));
+            host.move_to(RECT { left: 100, top: 50, right: 700, bottom: 550 });
+            let region = CreateRectRgn(0, 0, 0, 0);
+
+            OVERLAYS.with_borrow_mut(|overlays| overlays.push((parent, RECT { left: 80, top: 60, right: 300, bottom: 200 })));
+            cut_out_of_webviews(parent);
+            assert_ne!(GetWindowRgn(host.hwnd, region), RGN_ERROR);
+            assert!(!PtInRegion(region, 0, 10).as_bool());
+            assert!(!PtInRegion(region, 199, 149).as_bool());
+            assert!(PtInRegion(region, 200, 149).as_bool());
+            assert!(PtInRegion(region, 0, 9).as_bool());
+            assert!(!IsWindowEnabled(host.hwnd).as_bool());
+
+            // The next frame marks no overlay: it closed.
+            cut_out_of_webviews(parent);
+            assert_eq!(GetWindowRgn(host.hwnd, region), RGN_ERROR);
+            assert!(IsWindowEnabled(host.hwnd).as_bool());
+
+            let _ = DeleteObject(region.into());
+            let _ = DestroyWindow(parent);
+        }
+    }
+
+    #[test]
+    fn failed_notification_recovers_on_later_notification_and_settles_once() {
+        let completed = Mutex::new(Vec::new());
+        let pending = RefCell::new(HashMap::new());
+        let first_calls = Rc::new(Cell::new(0usize));
+        let first_body = Rc::new(RefCell::new(Vec::new()));
+        let second_calls = Rc::new(Cell::new(0usize));
+        let second_body = Rc::new(RefCell::new(Vec::new()));
+
+        pending.borrow_mut().insert(
+            1,
+            PendingResponse {
+                hwnd: 42,
+                callback: Box::new({
+                    let calls = first_calls.clone();
+                    let body = first_body.clone();
+                    move |(_, _, bytes)| {
+                        calls.set(calls.get() + 1);
+                        *body.borrow_mut() = bytes;
+                    }
+                }),
+            },
+        );
+        pending.borrow_mut().insert(
+            2,
+            PendingResponse {
+                hwnd: 42,
+                callback: Box::new({
+                    let calls = second_calls.clone();
+                    let body = second_body.clone();
+                    move |(_, _, bytes)| {
+                        calls.set(calls.get() + 1);
+                        *body.borrow_mut() = bytes;
+                    }
+                }),
+            },
+        );
+
+        // First notification fails because the live window's message queue is transiently full.
+        assert!(!push_completed_io(&completed, 1, 42, (200, Vec::new(), b"first".to_vec()), |_| NotifyOutcome::QueueFull));
+        assert_eq!(first_calls.get(), 0);
+        assert_eq!(completed.lock().unwrap().len(), 1, "response stays queued for later recovery");
+
+        // A subsequent notification succeeds and drains both responses on the UI thread.
+        assert!(push_completed_io(&completed, 2, 42, (200, Vec::new(), b"second".to_vec()), |_| NotifyOutcome::Delivered));
+        drain_completed_io(&completed, &pending);
+        assert_eq!(first_calls.get(), 1);
+        assert_eq!(&*first_body.borrow(), b"first");
+        assert_eq!(second_calls.get(), 1);
+        assert_eq!(&*second_body.borrow(), b"second");
+
+        // A retried or duplicate WM_WEBVIEW_IO_DONE does not settle either request a second time.
+        drain_completed_io(&completed, &pending);
+        assert_eq!(first_calls.get(), 1);
+        assert_eq!(second_calls.get(), 1);
+        assert!(pending.borrow().is_empty());
+        assert!(completed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn destroyed_window_drops_queued_responses_without_affecting_other_windows() {
+        let completed = Mutex::new(Vec::new());
+        let pending = RefCell::new(HashMap::new());
+        assert!(push_completed_io(&completed, 1, 99, (200, Vec::new(), b"dead".to_vec()), |_| NotifyOutcome::WindowDestroyed));
+        assert!(completed.lock().unwrap().is_empty());
+
+        assert!(!push_completed_io(&completed, 2, 99, (200, Vec::new(), b"stale".to_vec()), |_| NotifyOutcome::QueueFull));
+        assert!(!push_completed_io(&completed, 3, 100, (200, Vec::new(), b"alive".to_vec()), |_| NotifyOutcome::QueueFull));
+        pending.borrow_mut().insert(2, PendingResponse { hwnd: 99, callback: Box::new(|_| {}) });
+        pending.borrow_mut().insert(3, PendingResponse { hwnd: 100, callback: Box::new(|_| {}) });
+
+        discard_window_io(&completed, &pending, 99);
+        assert!(!pending.borrow().contains_key(&2));
+        assert!(pending.borrow().contains_key(&3));
+        assert_eq!(completed.lock().unwrap().len(), 1);
+        assert_eq!(completed.lock().unwrap()[0].0, 3);
     }
 }
