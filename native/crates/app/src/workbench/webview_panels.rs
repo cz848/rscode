@@ -346,11 +346,15 @@ impl Workbench {
     }
 
     /// Native views draw over GPUI's layer: a quick input, menu or dialog on top of a webview would be hidden.
-    /// shortcut: on macOS the webview hides under these overlays, where Electron draws them over its iframe. Where GPUI
-    /// draws the views (`webview::DRAWN_BY_GPUI`) the overlays draw over them instead (`over_webviews`), and on Windows
-    /// their boxes are cut out of the view (`webview::overlay_box`), so the webview stays: hiding it blanked its area for
-    /// as long as the overlay showed.
+    /// shortcut: the webview hides under these overlays, where Electron draws them over its iframe. Where GPUI draws the
+    /// views (`webview::DRAWN_BY_GPUI`) the overlays draw over them instead (`over_webviews`), so the webview stays: hiding
+    /// it there blanked its area, white in a light theme, for as long as a context menu showed.
     pub(super) fn webview_covered(&self) -> bool {
+        let overlay = self.quick_inputs.current().is_some()
+            || self.context_menu.is_some()
+            || !self.dialogs.is_empty()
+            || self.menubar_focus.state == super::menubar::MenubarState::Open;
+        self.keybindings_editor.open || (overlay && !webview::DRAWN_BY_GPUI)
     }
 
     /// Tells active WebView2 instances that the parent window moved so browser popups stay anchored.
@@ -614,6 +618,11 @@ impl Workbench {
             return self.handle_notebook_webview_event(tab.parse().unwrap_or_default(), &event.channel, &event.data, window, cx);
         }
         let its_menu_open = self.context_menu.is_some() && self.webview_panels.context_menu_panel.as_ref() == Some(&event.id);
+        // WebView2 reports each focus at once: by the time a report is read the keyboard can be in another webview, and
+        // taking it back would make that one report and take it in turn, without end.
+        let superseded = cfg!(target_os = "windows")
+            && event.channel == "did-focus"
+            && self.webview_panels.panels.iter().any(|panel| panel.handle != event.id && panel.webview.as_ref().is_some_and(Webview::has_keyboard));
         let Some(panel) = self.webview_panel_mut(&event.id) else { return };
         let data = event.data;
         match event.channel.as_str() {
@@ -653,7 +662,11 @@ impl Workbench {
                 let enable_command_uris = panel.content_options["enableCommandUris"].clone();
                 self.open_webview_link(data["uri"].as_str().unwrap_or_default(), &enable_command_uris, window, cx);
             }
+            // index.html `trackFocus`: a webview whose context menu shows stays focused. WebView2's `LostFocus` does not
+            // know of the menu; the page reports the blur once the menu closed.
+            "did-blur" if its_menu_open => {}
             "did-blur" => panel.focused = false,
+            "did-focus" if superseded => {}
             "did-focus" => {
                 panel.focused = true;
                 if panel.media.is_some() {
@@ -1408,6 +1421,12 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| {
             workbench.handle_webview_event(WebviewEvent { id: "h1".into(), channel: "did-focus".into(), data: Value::Null, read: None }, window, cx);
             assert!(workbench.context_menu.is_some() && window.focused(cx).is_some(), "the right click's late did-focus leaves the focus in the menu");
+            let blur = || WebviewEvent { id: "h1".into(), channel: "did-blur".into(), data: Value::Null, read: None };
+            workbench.handle_webview_event(blur(), window, cx);
+            assert!(workbench.webview_panel_mut("h1").unwrap().focused, "a webview stays focused while its menu shows");
+            workbench.hide_context_menu(window, cx);
+            workbench.handle_webview_event(blur(), window, cx);
+            assert!(!workbench.webview_panel_mut("h1").unwrap().focused, "a blur without the menu is one");
         });
     }
 

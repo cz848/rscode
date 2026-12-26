@@ -33,6 +33,9 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows::Native;
 #[cfg(target_os = "windows")]
+pub use windows::{ClipView, Retained, View, place, supported};
+#[cfg(target_os = "linux")]
+pub use linux::set_popup_theme;
 
 thread_local! {
     /// Set during `did-keydown` dispatch. A forwarded key cannot repeat a chord or go back to the page on Linux.
@@ -346,6 +349,12 @@ impl Resources {
         if let Some(event) = host_message(&self.id, text) {
             let _ = self.events.unbounded_send(event);
         }
+    }
+
+    /// Reports a host page channel the native view knows of before the page does.
+    #[cfg(target_os = "windows")]
+    fn report(&self, channel: &str) {
+        let _ = self.events.unbounded_send(WebviewEvent { id: self.id.clone(), channel: channel.into(), data: Value::Null, read: None });
     }
 
     /// Validates a `vscode-webview://` host page path inside `pre_dir`, rejecting drive, UNC, and parent segments.

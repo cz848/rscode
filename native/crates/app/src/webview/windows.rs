@@ -18,7 +18,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, FocusChangedEventHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -296,6 +296,25 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
         }
         let mut token = 0;
         let host_hwnd = host.hwnd;
+        // The host page polls its focus every 250 ms (index.html `trackFocus`). A render before that poll gave the
+        // keyboard back to GPUI, which still had a focused element (`update_webview_panels`), and the poll missed the
+        // short focus: with a render at least every 250 ms a click never left the webview the keyboard.
+        let focused = resources.clone();
+        controller.add_GotFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                focused.report("did-focus");
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let blurred = resources.clone();
+        controller.add_LostFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                blurred.report("did-blur");
+                Ok(())
+            })),
+            &mut token,
+        )?;
         let requested_environment = environment.clone();
         let requested_resources = resources.clone();
         webview.add_WebResourceRequested(
