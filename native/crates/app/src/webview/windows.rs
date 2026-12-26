@@ -8,11 +8,6 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, Once, OnceLock};
-
-use gpui::{Bounds, Pixels, Window, px};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 pub use std::rc::Rc as Retained;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -26,14 +21,12 @@ use webview2_com::{
     CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
-use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, RGN_OR, SetWindowRgn};
+use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, MapWindowPoints, RGN_DIFF, RGN_OR, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetWindowLongW, IsChild, IsWindow, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetParent,
-    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_DESTROY, WM_USER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -44,6 +37,10 @@ pub type View = Rc<Host>;
 
 thread_local! {
     static SUPPORTED: OnceCell<bool> = const { OnceCell::new() };
+    /// Every webview's child window, in whichever GPUI window it is.
+    static HOSTS: RefCell<Vec<Weak<Host>>> = const { RefCell::new(Vec::new()) };
+    /// The boxes `overlay_box` marked since `cut_overlays` last took those of their GPUI window, in its physical pixels.
+    static OVERLAYS: RefCell<Vec<(HWND, RECT)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// WebView2 calls back on the thread that made it, GPUI's main thread, which unit tests do not run on; the runtime
@@ -72,6 +69,8 @@ pub struct Host {
     webview: RefCell<Option<ICoreWebView2>>,
     /// The frame last set, in the parent's physical pixels.
     frame: Cell<Option<RECT>>,
+    /// While overlays are open: the window's own rect and the overlay boxes cut out of it, in its coordinates.
+    cut: RefCell<Option<(RECT, Vec<RECT>)>>,
     /// The webview was dropped: a controller arriving later is closed at once.
     closed: Cell<bool>,
 }
@@ -109,11 +108,6 @@ impl Host {
         }
     }
 
-    /// Tells WebView2 the top-level window moved (`WM_MOVE`) so popups/selects stay anchored.
-    pub(super) fn notify_parent_window_position_changed(&self) {
-        if let Some(controller) = &*self.controller.borrow() {
-            // SAFETY: a live controller on its thread.
-            let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
         }
     }
 }
@@ -136,7 +130,8 @@ pub(super) struct Native {
 impl Native {
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
         let parent = gpui_hwnd(window);
-        let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), closed: Cell::default() });
+        let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), cut: RefCell::default(), closed: Cell::default() });
+        HOSTS.with_borrow_mut(|hosts| hosts.push(Rc::downgrade(&host)));
         create(host.clone(), resources, url);
         Native { host, parent }
     }
@@ -155,6 +150,8 @@ impl Native {
         if self.has_keyboard() {
             return;
         }
+        // A command of the menu that just closed can focus the webview before the frame that enables it.
+        self.host.cut_out(self.parent, &[]);
         if let Some(controller) = &*self.host.controller.borrow() {
             // SAFETY: a live controller on its thread.
             let _ = unsafe { controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
@@ -169,13 +166,8 @@ impl Native {
         }
     }
 
-    /// Whether the host window or a window inside it, WebView2's, has the keyboard.
     pub(super) fn has_keyboard(&self) -> bool {
-        // SAFETY: plain window queries.
-        unsafe {
-            let focused = GetFocus();
-            !focused.is_invalid() && (focused == self.host.hwnd || IsChild(self.host.hwnd, focused).as_bool())
-        }
+        self.host.has_keyboard()
     }
 
     /// WebView2's DevTools window.
@@ -668,30 +660,17 @@ impl ClipView {
         let rects: Vec<RECT> = hit_rects.into_iter().filter(|rect| rect.size.width > px(0.) && rect.size.height > px(0.)).map(|rect| physical(window, rect)).collect();
         let hole = hole.filter(|hole| hole.size.width > px(0.) && hole.size.height > px(0.)).map(|hole| physical(window, hole));
         if self.shape.borrow().as_ref() != Some(&(rects.clone(), hole)) {
-            self.set_region(&rects, hole);
+            set_region(self.hwnd, &rects, hole.as_slice());
             *self.shape.borrow_mut() = Some((rects, hole));
         }
     }
+}
 
-    fn set_region(&self, rects: &[RECT], hole: Option<RECT>) {
-        // SAFETY: GDI regions this function owns until SetWindowRgn takes the combined one; if SetWindowRgn fails (returns 0), we free it.
-        unsafe {
-            let region = CreateRectRgn(0, 0, 0, 0);
-            let combine = |rect: &RECT, mode| {
-                let part = CreateRectRgn(rect.left, rect.top, rect.right, rect.bottom);
-                CombineRgn(Some(region), Some(region), Some(part), mode);
-                let _ = DeleteObject(part.into());
-            };
-            for rect in rects {
-                combine(rect, RGN_OR);
-            }
-            if let Some(hole) = hole {
-                combine(&hole, RGN_DIFF);
-            }
-            if SetWindowRgn(self.hwnd, Some(region), true) == 0 {
-                let _ = DeleteObject(region.into());
-            }
         }
+        for hole in holes {
+            combine(hole, RGN_DIFF);
+        }
+        SetWindowRgn(hwnd, Some(region), true);
     }
 }
 
@@ -750,83 +729,5 @@ fn gpui_hwnd(window: &Window) -> HWND {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn failed_notification_recovers_on_later_notification_and_settles_once() {
-        let completed = Mutex::new(Vec::new());
-        let pending = RefCell::new(HashMap::new());
-        let first_calls = Rc::new(Cell::new(0usize));
-        let first_body = Rc::new(RefCell::new(Vec::new()));
-        let second_calls = Rc::new(Cell::new(0usize));
-        let second_body = Rc::new(RefCell::new(Vec::new()));
-
-        pending.borrow_mut().insert(
-            1,
-            PendingResponse {
-                hwnd: 42,
-                callback: Box::new({
-                    let calls = first_calls.clone();
-                    let body = first_body.clone();
-                    move |(_, _, bytes)| {
-                        calls.set(calls.get() + 1);
-                        *body.borrow_mut() = bytes;
-                    }
-                }),
-            },
-        );
-        pending.borrow_mut().insert(
-            2,
-            PendingResponse {
-                hwnd: 42,
-                callback: Box::new({
-                    let calls = second_calls.clone();
-                    let body = second_body.clone();
-                    move |(_, _, bytes)| {
-                        calls.set(calls.get() + 1);
-                        *body.borrow_mut() = bytes;
-                    }
-                }),
-            },
-        );
-
-        // First notification fails because the live window's message queue is transiently full.
-        assert!(!push_completed_io(&completed, 1, 42, (200, Vec::new(), b"first".to_vec()), |_| NotifyOutcome::QueueFull));
-        assert_eq!(first_calls.get(), 0);
-        assert_eq!(completed.lock().unwrap().len(), 1, "response stays queued for later recovery");
-
-        // A subsequent notification succeeds and drains both responses on the UI thread.
-        assert!(push_completed_io(&completed, 2, 42, (200, Vec::new(), b"second".to_vec()), |_| NotifyOutcome::Delivered));
-        drain_completed_io(&completed, &pending);
-        assert_eq!(first_calls.get(), 1);
-        assert_eq!(&*first_body.borrow(), b"first");
-        assert_eq!(second_calls.get(), 1);
-        assert_eq!(&*second_body.borrow(), b"second");
-
-        // A retried or duplicate WM_WEBVIEW_IO_DONE does not settle either request a second time.
-        drain_completed_io(&completed, &pending);
-        assert_eq!(first_calls.get(), 1);
-        assert_eq!(second_calls.get(), 1);
-        assert!(pending.borrow().is_empty());
-        assert!(completed.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn destroyed_window_drops_queued_responses_without_affecting_other_windows() {
-        let completed = Mutex::new(Vec::new());
-        let pending = RefCell::new(HashMap::new());
-        assert!(push_completed_io(&completed, 1, 99, (200, Vec::new(), b"dead".to_vec()), |_| NotifyOutcome::WindowDestroyed));
-        assert!(completed.lock().unwrap().is_empty());
-
-        assert!(!push_completed_io(&completed, 2, 99, (200, Vec::new(), b"stale".to_vec()), |_| NotifyOutcome::QueueFull));
-        assert!(!push_completed_io(&completed, 3, 100, (200, Vec::new(), b"alive".to_vec()), |_| NotifyOutcome::QueueFull));
-        pending.borrow_mut().insert(2, PendingResponse { hwnd: 99, callback: Box::new(|_| {}) });
-        pending.borrow_mut().insert(3, PendingResponse { hwnd: 100, callback: Box::new(|_| {}) });
-
-        discard_window_io(&completed, &pending, 99);
-        assert!(!pending.borrow().contains_key(&2));
-        assert!(pending.borrow().contains_key(&3));
-        assert_eq!(completed.lock().unwrap().len(), 1);
-        assert_eq!(completed.lock().unwrap()[0].0, 3);
     }
 }
