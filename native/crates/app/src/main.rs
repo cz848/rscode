@@ -375,6 +375,7 @@ fn run(main_log: &mut Option<PathBuf>) -> anyhow::Result<()> {
     UserExtensions::new(extensions_folder.clone(), &VERSION).clean_up()?;
     // storageMainService.ts: no storage during extension tests, so each test run starts empty.
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
+    let hidden_window_mode = launch::is_hidden_window_mode(parsed.flag("hidden-window"), extension_tests);
     let shared_storage = match extension_tests {
         true => Arc::new(Mutex::new(storage::Storage::in_memory())),
         // Port decision: in portable mode the shared data stays in `<portable>/shared-data` too.
@@ -432,6 +433,15 @@ fn run(main_log: &mut Option<PathBuf>) -> anyhow::Result<()> {
         cx.set_global(app);
         // The Dock on macOS and the session end on Windows quit through the app's quit callback, not the workbench's Quit command.
         workbench::watch_app_quit(cx);
+        if hidden_window_mode {
+            cx.set_global(launch::HiddenWindowMode);
+        }
+        // app.focus({ steal: true }) before the first window: on macOS AppKit ignores an activation requested after the
+        // key window is already ordered front (workbench/host.rs activate_window has the mechanism).
+        let hidden_application = exact_restore.is_some_and(|exact| exact.hide_application);
+        if !hidden_application && !hidden_window_mode {
+            cx.activate(true);
+        }
         for window in restored {
             open_window_or_log(restored_request(window), cx);
         }
@@ -454,10 +464,8 @@ fn run(main_log: &mut Option<PathBuf>) -> anyhow::Result<()> {
         let listener = launches.map(|launches| launch::handle_launches(launches, cx));
         retire_on_quit(cx, quit_socket, listener, cfg!(target_os = "macos").then_some(|| async { exthost::wait_for_exits() }));
         // windowsMainService.ts `open`: an exact restore of a hidden app hides it again.
-        if exact_restore.is_some_and(|exact| exact.hide_application) {
+        if hidden_application {
             cx.hide();
-        } else {
-            cx.activate(true);
         }
     });
     // extensionHostStarter.ts `onWillShutdown`: the windows are closed; the extension hosts get their grace time to run
