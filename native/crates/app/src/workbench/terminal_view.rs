@@ -1749,7 +1749,7 @@ impl Workbench {
         let kitty_event = (kitty_flags != 0).then(|| kitty_keyboard::KeyEvent::new(keystroke, window.modifiers().shift, false)).filter(|event| !event.is_third_level_shift(mac_option_is_meta) && !event.is_menu_key());
         let result = match &kitty_event {
             Some(event) => event.evaluate(kitty_flags, mac_option_is_meta).map_or(KeyResult::None, KeyResult::Send),
-            None => keys::evaluate(keystroke, instance.term.mode().contains(TermMode::APP_CURSOR), mac_option_is_meta),
+            None => keys::evaluate_for_input(keystroke, instance.term.mode().contains(TermMode::APP_CURSOR), mac_option_is_meta, leave_to_windows_ime, crate::keybindings::OS),
         };
         // xterm.js types text from its textarea's input event, after the input method: on macOS and Windows an
         // unbound key that only types text goes on to the platform text input path (`ime::TerminalIme`). On Windows
