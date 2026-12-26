@@ -126,13 +126,24 @@ impl Workbench {
         }
     }
 
-    /// `group.openEditor(input)` again: every editor of `path` across groups resolves its model anew without changing focus.
+    /// `group.openEditor(input)` again: the active group's editor of `path` resolves its model anew without changing focus.
     pub(super) fn reopen_file_editor(&mut self, scheme: &str, path: &Path, unlimited: bool, as_text: bool, cx: &mut Context<Self>) {
-        if !self.editors.all_editors().any(|editor| matches_reopened_resource(&editor.document(), scheme, path)) {
+        let active_ids: Vec<u32> = self
+            .editors
+            .editors
+            .iter()
+            .filter(|editor| matches_reopened_resource(&editor.document(), scheme, path))
+            .map(|editor| editor.model_id)
+            .collect();
+        if active_ids.is_empty() {
             return;
         }
         let document = self.read_file_editor_document(scheme, path, unlimited, as_text);
-        self.apply_reopened_file_editor(scheme, path, document, cx);
+        if self.editors.reload_matching(document, |editor| active_ids.contains(&editor.model_id)) {
+            self.bump_file_state_generation(scheme, path);
+            self.editors_changed(cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn apply_reopened_file_editor(&mut self, scheme: &str, path: &Path, document: crate::editor::TextDocument, cx: &mut Context<Self>) {

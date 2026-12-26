@@ -1506,7 +1506,7 @@ impl Workbench {
                     // `ThemeIcon.fromString` for `$(id)`, else `fromId`; an id with no icon falls back to `terminal`.
                     ProfilePick::Contributed(profile) => {
                         let icon = profile.icon.as_deref().map(|icon| icon.strip_prefix("$(").and_then(|icon| icon.strip_suffix(')')).unwrap_or(icon));
-                        let icon = icon.filter(|icon| crate::codicons::svg_path(&self.app_root, icon).exists()).unwrap_or("terminal");
+                        let icon = icon.filter(|icon| crate::codicons::is_registered(icon) || crate::codicons::svg_path(&self.app_root, icon).exists()).unwrap_or("terminal");
                         Item { handle, label: format!("$({icon}) {}", profile.title), ..Item::default() }
                     }
                 }));

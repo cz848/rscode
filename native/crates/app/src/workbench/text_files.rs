@@ -1291,7 +1291,8 @@ impl Workbench {
             let open_error = model.document().open_error.clone();
             if let Some(error) = open_error {
                 if error == OpenError::NotFound && matches!(change.kind, ChangeType::Added | ChangeType::Updated) {
-                    self.reopen_file_editor(scheme, &change.path, false, false, cx);
+                    let document = self.read_file_editor_document(scheme, &change.path, false, false);
+                    self.apply_reopened_file_editor(scheme, &change.path, document, cx);
                 }
                 continue;
             }
