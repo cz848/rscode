@@ -1715,7 +1715,7 @@ fn run_rescan_job(job: RescanJob) -> RescanOutcome {
     }
 }
 
-fn stat(path: &Path) -> Option<Stat> {
+pub(super) fn stat(path: &Path) -> Option<Stat> {
     files::unc::check_unc_access(path).ok()?;
     let metadata = std::fs::metadata(path).ok()?;
     Some((metadata.modified().ok()?, metadata.len()))

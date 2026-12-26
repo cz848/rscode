@@ -356,7 +356,6 @@ impl Workbench {
                         }),
                     }
                 })
-                })
             });
             let handle = match opened {
                 Ok(handle) => handle,

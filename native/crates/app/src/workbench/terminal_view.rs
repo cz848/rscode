@@ -2,7 +2,7 @@
 //! side by side when split, with the tabs list at their right once there are two terminals.
 
 pub(super) mod grid;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod ime;
 mod pty_turn;
 mod tabs_sash;
@@ -85,6 +85,10 @@ enum SelectionDrag {
 
 pub struct TerminalView {
     pub(super) focus: FocusHandle,
+    /// Tracks GPUI's `InputPreference::CharacterInput` for the current keydown so Windows dead-key events
+    /// are left unconsumed for `TranslateMessage` -> `WM_CHAR` -> `TerminalIme`.
+    prefer_character_input: std::rc::Rc<std::cell::Cell<bool>>,
+    _input_preference: gpui::Subscription,
     #[cfg(target_os = "macos")]
     ime_blur: Option<(ime::Owner, [gpui::Subscription; 2])>,
     pub(super) instances: Vec<TerminalInstance>,
@@ -261,8 +265,15 @@ impl TerminalView {
         if cfg!(windows) {
             profiles::prefetch_wsl_distros();
         }
+        let prefer_character_input = std::rc::Rc::new(std::cell::Cell::new(false));
+        let input_preference_flag = prefer_character_input.clone();
+        let _input_preference = cx.intercept_keystrokes(move |event, _, _| {
+            input_preference_flag.set(event.input_preference == gpui::InputPreference::CharacterInput);
+        });
         TerminalView {
             focus: cx.focus_handle().tab_stop(true),
+            prefer_character_input,
+            _input_preference,
             #[cfg(target_os = "macos")]
             ime_blur: None,
             instances: Vec::new(),
@@ -1111,7 +1122,7 @@ impl Workbench {
     /// `getCwd`: `terminal.integrated.cwd` with its variables resolved, against the workspace folder, else the
     /// folder, else the home directory; one that fails to resolve is dropped (`_resolveCwd`).
     pub(super) fn terminal_initial_cwd(&self) -> PathBuf {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" }));
         let root = self.workspace().and_then(|workspace| workspace.folders.iter().find_map(|folder| folder.local_path())).map(std::path::Path::to_path_buf);
         let configured = self.setting("terminal.integrated.cwd").as_str().filter(|cwd| !cwd.is_empty()).map(str::to_owned);
         let resolved = configured.and_then(|cwd| match self.resolve_variables(&Value::String(cwd), root.clone()) {
@@ -1695,6 +1706,7 @@ impl Workbench {
     /// commands to skip the shell go to the workbench, every other key the terminal turns into input. Returns
     /// whether the terminal took the key.
     pub(super) fn terminal_key(&mut self, keystroke: &Keystroke, resolution: &Resolution, window: &Window, cx: &mut Context<Self>) -> bool {
+        let prefer_character_input = self.terminal_view.prefer_character_input.replace(false);
         // The quick fix widget takes the keys while it shows, as its list has the focus upstream.
         if !self.terminal_view.focus.is_focused(window) || self.action_widget_visible() {
             return false;
@@ -1710,6 +1722,10 @@ impl Workbench {
         }
         let mac_option_is_meta = self.setting("terminal.integrated.macOptionIsMeta") == true;
         let Some(instance) = self.terminal_view.active_instance_mut() else { return false };
+        let leave_to_windows_ime = prefer_character_input && !instance.waiting_on_exit && matches!(resolution, Resolution::NoMatchingKb);
+        if crate::keybindings::OS == crate::keybindings::Os::Windows && leave_to_windows_ime {
+            return false;
+        }
         // keyboardService.ts `useKitty`: the program asked for the kitty keyboard protocol.
         let kitty_flags = instance.term.kitty_keyboard_flags();
         let kitty_event = (kitty_flags != 0).then(|| kitty_keyboard::KeyEvent::new(keystroke, window.modifiers().shift, false)).filter(|event| !event.is_third_level_shift(mac_option_is_meta) && !event.is_menu_key());
@@ -1717,11 +1733,12 @@ impl Workbench {
             Some(event) => event.evaluate(kitty_flags, mac_option_is_meta).map_or(KeyResult::None, KeyResult::Send),
             None => keys::evaluate(keystroke, instance.term.mode().contains(TermMode::APP_CURSOR), mac_option_is_meta),
         };
-        // xterm.js types text from its textarea's input event, after the input method: on macOS an unbound key that
-        // only types text goes on to it and comes back through `ime::TerminalIme`. A bound one is typed here, as
-        // xterm's `_keyDown` cancels the event of a key the workbench leaves to the shell. A text key the kitty
-        // protocol encodes is sent here too, unless an input method composes with it (keyCode 229 upstream).
-        #[cfg(target_os = "macos")]
+        // xterm.js types text from its textarea's input event, after the input method: on macOS and Windows an
+        // unbound key that only types text goes on to the platform text input path (`ime::TerminalIme`). On Windows
+        // this also ensures `TranslateMessage` advances and clears native dead-key state on the completing letter.
+        // A bound key is typed here, as xterm's `_keyDown` cancels the event of a key the workbench leaves to the shell.
+        // A text key the kitty protocol encodes is sent here too, unless an input method composes with it (keyCode 229 upstream).
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if !instance.waiting_on_exit && matches!(resolution, Resolution::NoMatchingKb) && ime::leaves_to_ime(keystroke, mac_option_is_meta) {
             let encoded = matches!(&result, KeyResult::Send(data) if data.starts_with('\x1b'));
             if !encoded || !kitty_event.is_some_and(|event| event.is_numpad() || !crate::keyboard_layout::input_method_active()) {
@@ -1937,9 +1954,15 @@ impl Workbench {
         let template = self.setting("terminal.integrated.tabs.description");
         let separator = self.setting("terminal.integrated.tabs.separator");
         let workspace = self.workspace();
-        let launch_folder = workspace.and_then(|workspace| workspace.folders.iter().filter(|folder| folder.holds_file(&instance.launch.cwd)).max_by_key(|folder| folder.fs_path().as_os_str().len()));
+        let launch_folder = workspace.and_then(|workspace| {
+            workspace
+                .folders
+                .iter()
+                .filter(|folder| folder.holds_file(&instance.launch.cwd))
+                .max_by_key(|folder| config::workspace::strip_verbatim_prefix(folder.fs_path()).components().count())
+        });
         let workspace_folder = launch_folder.map(|folder| folder.fs_path().to_path_buf()).or_else(|| self.last_active_workspace_root().map(std::path::PathBuf::from));
-        let user_home = std::env::var("HOME").unwrap_or_default();
+        let user_home = cached_user_home().map(|path| path.to_string_lossy()).unwrap_or_default();
         let input = crate::terminal::label::LabelInput {
             process: &instance.process_title,
             sequence: instance.sequence_title.as_deref(),
@@ -2389,7 +2412,7 @@ impl Workbench {
         let instance = self.terminal_view.instance(id).expect("resized above");
         #[cfg(target_os = "macos")]
         let focused = focused && self.terminal_view.ime_in_window(id, instance.ime_generation, window);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if focused && !detached {
             let handler = ime::TerminalIme::new(cx.weak_entity(), instance, xterm_bounds);
             window.handle_input(&self.terminal_view.focus, handler, cx);
@@ -2478,7 +2501,15 @@ impl Workbench {
         let behavior = self.setting("terminal.integrated.rightClickBehavior");
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
         let selection = instance.selection_text();
-        match behavior.as_str().unwrap_or("selectWord") {
+        let default_behavior = if cfg!(target_os = "macos") {
+            "selectWord"
+        } else if cfg!(windows) {
+            "copyPaste"
+        } else {
+            "default"
+        };
+        let behavior = behavior.as_str().unwrap_or(default_behavior);
+        match behavior {
             "copyPaste" | "paste" if !shift => {
                 match selection.filter(|_| behavior == "copyPaste") {
                     Some(text) => {
@@ -2936,6 +2967,12 @@ impl Workbench {
             }
         }))
     }
+}
+
+/// Resolves and caches the user's home directory once so rendering terminal tab rows never repeats OS lookups.
+fn cached_user_home() -> Option<&'static Path> {
+    static USER_HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    USER_HOME.get_or_init(std::env::home_dir).as_deref()
 }
 
 /// The Linux selection clipboard's text, `None` when empty; other platforms have no selection clipboard.
