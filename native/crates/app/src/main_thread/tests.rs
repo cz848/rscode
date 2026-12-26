@@ -541,3 +541,69 @@ fn a_file_system_provider_wins_over_a_content_provider() {
     assert_eq!(read, Ok(json!(b"file")));
     assert_eq!(main_thread.host_requests.resolve_text_content(&mut session, &json!({ "scheme": "jar", "path": "/a.txt" })), Ok(json!("content")));
 }
+
+#[test]
+fn the_workbench_saves_user_data_files_itself() {
+    let (host, mut peer) = ExtensionHost::silent(Inbox::default());
+    let mut session = Session::new(host);
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), std::env::temp_dir().join("User"), None)));
+    session.files = Some(exthost::main_thread_files::MainThreadFiles::new(&Default::default(), &[], settings, Inbox::default().waker(), std::sync::Arc::new(|_| {})));
+    let (requests, mut asked) = futures::channel::mpsc::unbounded::<super::HostRequest>();
+    let extensions = WindowExtensions { builtins: Vec::new(), user: UserExtensions::new(std::env::temp_dir(), "1.151.0"), running: Vec::new(), proposed_api: ProposedApi::unbuilt() };
+    session.main_thread = Some(Box::new(WorkbenchMainThread::new(requests, WorkbenchOutbox::new(std::sync::mpsc::channel().1, futures::channel::mpsc::unbounded().0), extensions)));
+    let uri = |query: &str| json!({ "scheme": files::user_data::SCHEME, "path": "/c:/data/User/settings.json", "query": query });
+    let mut bytes = Vec::new();
+    for (id, query) in [(1, ""), (2, "v=1")] {
+        let request = Message::Request { req: id, rpc_id: proxy_id("MainThreadDocuments"), method: "$trySaveDocument".into(), args: vec![Arg::Json(uri(query))], cancellable: false };
+        encode_frame(&Frame { kind: FrameType::Regular, id, ack: 0, data: rpc::encode(&request) }, &mut bytes);
+    }
+    peer.write_all(&bytes).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = stop.clone();
+    let session = std::thread::spawn(move || {
+        while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            session.flush_main_thread();
+            session.pump(session.idle_timeout().min(Duration::from_millis(50))).unwrap();
+        }
+    });
+    let mut next = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match asked.try_recv() {
+                Ok(request) if request.method == "isDirty" => request.reply.send(Ok(json!(false))).unwrap(),
+                Ok(request) => break request,
+                Err(_) => {
+                    assert!(Instant::now() < deadline, "the session never asked the workbench");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+    };
+    let disk = next();
+    assert_eq!((disk.proxy, disk.method.as_str()), ("MainThreadDocuments", "$trySaveDocument"));
+    disk.reply.send(Ok(json!(true))).unwrap();
+    let query = next();
+    assert_eq!((query.proxy, query.method.as_str()), ("workbench", "providerSaveText"));
+    query.reply.send(Ok(json!(true))).unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut reader = FrameReader::default();
+    let mut replies = Vec::new();
+    while replies.len() < 2 {
+        match reader.next_frame().unwrap() {
+            Some(frame) if frame.kind == FrameType::Regular => {
+                if let Ok(Message::ReplyOk { req, value: Reply::Json(value) }) = rpc::decode(&frame.data) {
+                    replies.push((req, value));
+                }
+            }
+            _ => {
+                let mut chunk = vec![0; 64 * 1024];
+                let read = peer.read(&mut chunk).expect("the session answers");
+                reader.push(&chunk[..read]);
+            }
+        }
+    }
+    replies.sort_by_key(|(req, _)| *req);
+    assert_eq!(replies, [(1, json!(true)), (2, json!(true))]);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    session.join().unwrap();
+}
