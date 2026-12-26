@@ -125,11 +125,12 @@ fn apply_sequence(fs: &mut Providers, steps: &Value) -> files::Result<bool> {
     let steps = steps.as_array().map(Vec::as_slice).unwrap_or_default();
     let edits: Vec<&Value> = steps.iter().flat_map(|step| step["edit"]["edits"].as_array().into_iter().flatten()).collect();
     let Some(first) = edits.first() else { return Ok(false) };
+    let initial = resource(&first["resource"]);
     for edit in &edits {
         if kind(edit) != EditKind::Text {
             return Err(files::plain_error("applySequence only supports single-document text edits"));
         }
-        if resource(&edit["resource"]) != resource(&first["resource"]) {
+        if !same_sequence_resource(&resource(&edit["resource"]), &initial, cfg!(windows)) {
             return Err(files::plain_error("applySequence only supports edits targeting a single document"));
         }
     }
@@ -138,6 +139,14 @@ fn apply_sequence(fs: &mut Providers, steps: &Value) -> files::Result<bool> {
         Some(Ok(applied)) => Ok(applied == json!(true)),
         Some(Err(error)) => Err(files::plain_error(error["message"].as_str().unwrap_or_default())),
         None => Err(files::plain_error("Canceled")),
+    }
+}
+
+fn same_sequence_resource(a: &files::Resource, b: &files::Resource, windows: bool) -> bool {
+    if windows && a.scheme == "file" && b.scheme == "file" {
+        a.authority.eq_ignore_ascii_case(&b.authority) && a.path.eq_ignore_ascii_case(&b.path) && a.query == b.query
+    } else {
+        a == b
     }
 }
 
@@ -301,5 +310,13 @@ mod tests {
         let sent: Vec<_> = asked.lock().unwrap().iter().map(|(method, args)| (method.clone(), args[1][0]["bytes"].clone())).collect();
         let buffer = json!({ "$vsbuffer": "aGk=" });
         assert_eq!(sent, [("applyTextEdits".to_owned(), buffer.clone()), ("applyTextEditSequence".to_owned(), buffer)]);
+}
+
+    #[test]
+    fn sequence_resource_comparison_ignores_file_case_on_windows() {
+        let lower = files::Resource { scheme: "file".into(), authority: String::new(), path: "/c:/repo/a.txt".into(), query: String::new() };
+        let upper = files::Resource { scheme: "file".into(), authority: String::new(), path: "/C:/Repo/a.txt".into(), query: String::new() };
+        assert!(super::same_sequence_resource(&lower, &upper, true));
+        assert!(!super::same_sequence_resource(&lower, &upper, false));
     }
 }
