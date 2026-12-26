@@ -38,6 +38,11 @@ fn arg(request: &ForwardedRequest, index: usize) -> Value {
     request.args.get(index).cloned().unwrap_or(Value::Null)
 }
 
+/// `arg` without the copy, for an argument that can hold a file's contents.
+fn arg_ref(request: &ForwardedRequest, index: usize) -> &Value {
+    request.args.get(index).unwrap_or(&Value::Null)
+}
+
 /// rpcProtocol.ts `_doInvokeHandler`: a method the actor does not have.
 fn unknown_method(_: &mut Workbench, request: ForwardedRequest, _: &mut Window, _: &mut Context<Workbench>) -> Outcome {
     Outcome::Ready(Err(serialized_error(&format!("Unknown method {} on actor {}", request.method, request.proxy))))
@@ -323,6 +328,10 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
             Outcome::Ready(uri_parts(&arg(&request, 0)).map(|(scheme, path)| json!(workbench.editors.model(scheme, &path).is_some_and(|model| model.is_dirty()))))
         }),
         ("workbench", "hasModel") => (Blocking, |workbench, request, _, _| Outcome::Ready(uri_parts(&arg(&request, 0)).map(|(scheme, path)| json!(workbench.editors.model(scheme, &path).is_some())))),
+        ("workbench", "hasModels") => (Forwarded, |workbench, request, _, _| {
+            let has_model = |uri: &Value| uri_parts(uri).is_ok_and(|(scheme, path)| workbench.editors.model(scheme, &path).is_some());
+            Outcome::Ready(Ok(arg_ref(&request, 0).as_array().into_iter().flatten().map(has_model).collect()))
+        }),
         ("workbench", "providerSaveText") => (Blocking, |workbench, request, _, cx| Outcome::Ready(workbench.provider_save_bytes(&arg(&request, 0), cx))),
         ("workbench", "providerSaved") => (Blocking, |workbench, request, _, cx| Outcome::Ready(workbench.provider_saved(&arg(&request, 0), cx))),
         ("workbench", "providerSaveFailed") => (Blocking, |workbench, request, _, _| Outcome::Ready(workbench.provider_save_failed(&arg(&request, 0)))),
@@ -332,9 +341,9 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("workbench", "applyTextEdits") => (Forwarded, |workbench, request, _, cx| {
             let group = arg(&request, 2).as_u64().unwrap_or_else(files::operations::new_undo_group);
             let stops = exthost::main_thread_bulk_edits::UndoStops { before: arg(&request, 3).as_bool().unwrap_or(true), after: arg(&request, 4).as_bool().unwrap_or(true) };
-            Outcome::Ready(workbench.apply_text_edits_with_undo_stops(&arg(&request, 0), &arg(&request, 1), group, None, stops, cx).map(Value::from))
+            Outcome::Ready(workbench.apply_text_edits_with_undo_stops(arg_ref(&request, 0), arg_ref(&request, 1), group, None, stops, cx).map(Value::from))
         }),
-        ("workbench", "applyTextEditSequence") => (Forwarded, |workbench, request, _, cx| Outcome::Ready(workbench.apply_workspace_text_edit_sequence(&arg(&request, 0), &arg(&request, 1), cx))),
+        ("workbench", "applyTextEditSequence") => (Forwarded, |workbench, request, _, cx| Outcome::Ready(workbench.apply_workspace_text_edit_sequence(arg_ref(&request, 0), arg_ref(&request, 1), cx))),
         ("workbench", "applyCellEdits") => (Forwarded, |workbench, request, _, cx| {
             Outcome::Ready(workbench.apply_workspace_cell_edits(arg(&request, 0).as_array().map_or(&[], Vec::as_slice), arg(&request, 1).as_u64().unwrap_or_else(files::operations::new_undo_group), cx))
         }),
@@ -374,7 +383,7 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
             }
         }),
         ("workbench", "didRunFileOperation") => (Forwarded, |workbench, request, _, cx| {
-            workbench.models_after_file_operation(arg(&request, 0).as_u64().unwrap_or_default(), &arg(&request, 1), cx);
+            workbench.models_after_file_operation(arg(&request, 0).as_u64().unwrap_or_default(), arg_ref(&request, 1), cx);
             Outcome::done()
         }),
         _ => return None,
