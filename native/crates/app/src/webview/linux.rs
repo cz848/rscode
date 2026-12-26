@@ -330,6 +330,7 @@ fn upload_painted(cx: &mut App) {
     for view in live_views() {
         let Some(handle) = view.state.borrow().window.filter(|_| view.state.borrow().damage.is_some()) else { continue };
         let _ = handle.update(cx, |_, window, cx| view.upload(window, cx));
+        view.send_slide();
     }
 }
 
@@ -356,7 +357,7 @@ struct OffscreenState {
     zoom: f64,
     /// The size `show` last gave the view, in GTK pixels (`resize_to`).
     size: Option<(i32, i32)>,
-    /// The part of the view GPUI shows, in device pixels from the view's origin, and the texture holding it.
+    /// The part of the view the texture holds, in device pixels from the view's origin.
     shown: Bounds<DevicePixels>,
     texture: Option<(DynamicTexture, gpui::Size<DevicePixels>)>,
     /// What GTK painted since the last upload, in device pixels from the view's origin.
@@ -370,6 +371,8 @@ struct OffscreenState {
     pinch_scale: Option<f32>,
     /// The wheel delta of its last update, for the view the pinch is over.
     pinch_wheel: Option<f64>,
+    /// The part of the page a `ClipView`'s view shows; `None` for a view that is always as large as its page.
+    slide: Option<slide::Slide>,
     /// Where the view sits in GPUI's X window, for GTK's popups; `None` off X11.
     anchor: Option<Anchor>,
     /// The view's origin on the screen, in GDK pixels, for the root coordinates of its pointer events
@@ -585,9 +588,10 @@ impl Offscreen {
         }
     }
 
-    /// Sizes the view to `frame` and shows its part inside `clip`, all in GPUI window coordinates; the pointer reaches
-    /// the view over `hit_rects` only, never over `hole`, which the view also leaves undrawn.
-    fn show(self: &Rc<Self>, window: &mut Window, frame: Bounds<Pixels>, clip: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut App) {
+    /// Lays the page out in `frame` and shows its part inside `clip`, all in GPUI window coordinates; the pointer reaches
+    /// the view over `hit_rects` only, never over `hole`, which the view also leaves undrawn. The view is as large as
+    /// the page, or with `slides` as the part of it a `Slide` holds.
+    fn show(self: &Rc<Self>, window: &mut Window, page: Bounds<Pixels>, clip: Bounds<Pixels>, slides: bool, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut App) {
         // A view `hide` unmapped is mapped again: WebKit paints it anew, into `damage`.
         if !self.window.is_visible() {
             self.window.show();
@@ -596,7 +600,18 @@ impl Offscreen {
         let scale = window.scale_factor();
         let zoom = f64::from(scale) / f64::from(self.window.scale_factor());
         let gtk_size = |pixels: Pixels| ((f64::from(f32::from(pixels)) * zoom).round() as i32).max(1);
-        let (width, height) = (gtk_size(frame.size.width), gtk_size(frame.size.height));
+        // The part of the page the view paints, which `frame` is from here on, and the view's height with its mark.
+        let (frame, view_height) = if slides {
+            let mut state = self.state.borrow_mut();
+            let slide = state.slide.get_or_insert_default();
+            slide.follow(f32::from(clip.origin.y - page.origin.y), f32::from(clip.size.height), f32::from(page.size.height));
+            let origin = page.origin + point(px(0.), px(slide.painted_top()));
+            (Bounds::new(origin, size(page.size.width, px(slide.height))), px(slide.height + slide::MARK_HEIGHT))
+        } else {
+            (page, page.size.height)
+        };
+        self.send_slide();
+        let (width, height) = (gtk_size(frame.size.width), gtk_size(view_height));
         if resize_to(&mut self.state.borrow_mut().size, (width, height)) {
             pump::nudge_pump();
             self.web.set_size_request(width, height);
@@ -605,7 +620,9 @@ impl Offscreen {
         let device = |pixels: Pixels| DevicePixels((f32::from(pixels) * scale).round() as i32);
         self.anchor(window, anchor_position(frame.origin, scale));
         let visible = clip.intersect(&frame);
-        let shown = Bounds::new(point(device(visible.origin.x - frame.origin.x), device(visible.origin.y - frame.origin.y)), size(device(visible.size.width), device(visible.size.height)));
+        // A sliding view's texture holds all of it, so scrolling inside it draws the same pixels elsewhere.
+        let held = if slides { frame } else { visible };
+        let shown = Bounds::new(point(device(held.origin.x - frame.origin.x), device(held.origin.y - frame.origin.y)), size(device(held.size.width), device(held.size.height)));
         let placed_with_keyboard = {
             let mut state = self.state.borrow_mut();
             let handle = Some(Window::window_handle(window));
@@ -633,10 +650,11 @@ impl Offscreen {
             move |_, window, _| hit.iter().map(|rect| window.insert_hitbox(*rect, HitboxBehavior::BlockMouse)).collect::<Vec<Hitbox>>(),
             move |_, hitboxes, window, _| {
                 view.state.borrow_mut().painted_in = Some(window.current_view());
-                if let Some((texture, _)) = view.state.borrow().texture {
+                if let Some((texture, held)) = view.state.borrow().texture {
+                    // At its own size: a view that was resized since is still to paint the next one.
                     let shown = view.state.borrow().shown;
                     let logical = |pixels: DevicePixels| px(pixels.0 as f32 / scale);
-                    let bounds = Bounds::new(frame.origin + point(logical(shown.origin.x), logical(shown.origin.y)), size(logical(shown.size.width), logical(shown.size.height)));
+                    let bounds = Bounds::new(frame.origin + point(logical(shown.origin.x), logical(shown.origin.y)), size(logical(held.width), logical(held.height)));
                     for piece in &painted {
                         window.with_content_mask(Some(ContentMask { bounds: *piece }), |window| {
                             let _ = window.paint_dynamic_texture(bounds, texture);
@@ -766,8 +784,21 @@ impl Offscreen {
     fn upload(&self, window: &mut Window, cx: &mut App) {
         let mut guard = self.state.borrow_mut();
         let state = &mut *guard;
-        let Some(damage) = state.damage.take() else { return };
+        let Some(mut damage) = state.damage.take() else { return };
         let shown = state.shown;
+        if state.slide.is_some() {
+            // GTK's pixels show another part of the page than the texture: all of them go, and to another place.
+            let painted = self.read_mark(state.zoom, state.size.map_or(0, |(_, height)| height));
+            let slide = state.slide.as_mut().expect("checked above");
+            let Some(moved) = slide.painted(painted) else { return };
+            if moved {
+                damage = shown;
+                match state.painted_in {
+                    Some(view) => cx.notify(view),
+                    None => window.refresh(),
+                }
+            }
+        }
         if shown.is_empty() {
             return;
         }
@@ -797,6 +828,30 @@ impl Offscreen {
                 state.damage = Some(region);
             }
         });
+    }
+
+    /// Has the page show the part its `Slide` asks for, unless it was told already.
+    fn send_slide(&self) {
+        let script = self.state.borrow_mut().slide.as_mut().and_then(slide::Slide::script);
+        if let Some(script) = script {
+            self.web.evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |_| {});
+            pump::nudge_pump();
+        }
+    }
+
+    /// The colors of the two halves of a sliding view's mark, at the bottom left of what GTK painted.
+    fn read_mark(&self, zoom: f64, height: i32) -> [u32; 2] {
+        let scale = zoom * f64::from(self.window.scale_factor());
+        let bottom = height * self.window.scale_factor();
+        let device = |css: f32| (f64::from(css) * scale) as i32;
+        let mut pixel = Vec::new();
+        [0.5, 1.5].map(|half| {
+            let at = Bounds::new(point(DevicePixels(device(slide::MARK_WIDTH * half)), DevicePixels(bottom - 1 - device(slide::MARK_HEIGHT * 0.5))), size(DevicePixels(1), DevicePixels(1)));
+            match self.read(at, &mut pixel) {
+                Some(_) if pixel.len() == 4 && pixel[3] == 255 => u32::from_le_bytes([pixel[0], pixel[1], pixel[2], 0]),
+                _ => u32::MAX,
+            }
+        })
     }
 
     /// The view's pixels in `region` (device pixels) as straight-alpha BGRA rows into `out`, and their stride. GTK
@@ -1632,6 +1687,7 @@ fn load_with_http_rules(view: &webkit2gtk::WebView, content: &UserContentManager
 }
 
 mod press_order;
+mod slide;
 
 impl Drop for Native {
     fn drop(&mut self) {
@@ -1650,7 +1706,7 @@ impl Drop for Native {
 
 /// Shows `view` over `bounds`, in GPUI window coordinates. Called from prepaint.
 pub fn place(view: &View, window: &mut Window, bounds: Bounds<Pixels>, cx: &mut App) {
-    view.show(window, bounds, bounds, vec![bounds], None, cx);
+    view.show(window, bounds, bounds, false, vec![bounds], None, cx);
 }
 
 /// The notebook's back layer webview (backLayerWebView.ts) lies behind the cells upstream; here GPUI draws it over its
@@ -1671,7 +1727,7 @@ impl ClipView {
     /// hole relative to the clip's origin. Called from prepaint.
     pub fn place(&self, webview: &View, window: &mut Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut App) {
         let absolute = |rect: Bounds<Pixels>| Bounds::new(bounds.origin + rect.origin, rect.size);
-        webview.show(window, absolute(webview_frame), bounds, hit_rects.into_iter().map(absolute).collect(), hole.map(absolute), cx);
+        webview.show(window, absolute(webview_frame), bounds, true, hit_rects.into_iter().map(absolute).collect(), hole.map(absolute), cx);
     }
 }
 
