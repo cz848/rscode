@@ -110,7 +110,8 @@ fn show_message_box_inner(window: &Window, in_tests: InTests, level: PromptLevel
             return;
         }
         // Without GTK on X11 (a Wayland session) the custom dialog stands in for Electron's GTK message box.
-        if let (true, Some(workbench)) = (custom || !native_box, workbench) {
+        // In tests, a native sheet may be unavailable; the custom view answers confirm dialogs instead.
+        if let (true, Some(workbench)) = (custom || !native_box || in_tests == InTests::Confirm, workbench) {
             let Ok(answer) = workbench.update(cx, |workbench, cx| workbench.show_custom_message_box(level, message, detail, buttons, checkbox, cx)) else { return };
             if let Ok(answer) = answer.await {
                 let _ = sender.send(answer);
