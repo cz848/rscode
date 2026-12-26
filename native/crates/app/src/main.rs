@@ -1636,6 +1636,7 @@ fn home_dir_prefers_userprofile_on_windows() {
     assert_eq!(home_dir_from(true, env(&[("HOME", "/c/msys"), ("USERPROFILE", "")])), Some(PathBuf::from("/c/msys")));
     assert_eq!(home_dir_from(false, env(&[("HOME", "/home/ann"), ("USERPROFILE", r"C:\Users\Ann")])), Some(PathBuf::from("/home/ann")));
 }
+}
 
 fn prepare_user_data(override_dir: Option<&str>) -> anyhow::Result<PathBuf> {
     let dir = match (override_dir, portable::data()) {
