@@ -1572,7 +1572,9 @@ pub(super) fn keystroke_from_xkb(
                 } else {
                     name
                 }
-            } else if let Some(key_en) = guess_ascii(keycode, modifiers.shift) {
+            } else if !name.starts_with("dead_")
+                && let Some(key_en) = guess_ascii(keycode, modifiers.shift)
+            {
                 String::from(key_en)
             } else {
                 name
