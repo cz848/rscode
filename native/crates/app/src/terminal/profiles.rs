@@ -551,7 +551,7 @@ mod tests {
             name: name.into(),
             path: PathBuf::from(path),
             args: Vec::new(),
-            env: HashMap::new(),
+            env: Vec::new(),
             icon: None,
             color: None,
             override_name: false,
