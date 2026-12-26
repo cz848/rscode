@@ -488,7 +488,7 @@ fn multi_byte_edits_before_reparse_do_not_panic_on_render() {
         let document = editor.document();
         for line in 0..document.lines.len() {
             let text = &document.lines[line];
-            let _ = document.tokens.highlights(&theme, &languages, &document.lines, line, 4);
+            let _ = document.tokens.highlights(&theme, &languages, &document.lines, line, 4, crate::syntax::BracketPairColorization::default());
             let _ = document.tokens.html_tokens(&theme, &document.lines, line);
             let _ = document.tokens.bracket_match(&theme, &languages, &document.lines, (line, 0));
             for (end_offset, _, _) in document.tokens.line_tokens(&document.lines, line) {

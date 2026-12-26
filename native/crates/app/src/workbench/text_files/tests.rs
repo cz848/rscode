@@ -402,7 +402,7 @@ fn saving_a_placeholder_keeps_the_file(cx: &mut TestAppContext) {
             run(&workbench, command, Vec::new(), cx);
             assert_eq!(std::fs::read(&file).unwrap().len(), bytes.len(), "{command} of {name}");
         }
-        assert!(!workbench.update(cx, |workbench, cx| workbench.do_save_as("file", &file, target.clone(), Default::default(), cx)), "{name}");
+        assert_eq!(super::saved_now(workbench.update(cx, |workbench, cx| workbench.do_save_as("file", &file, target.clone(), Default::default(), cx))), Some(false), "{name}");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "target", "Save As of {name}");
     }
     std::fs::remove_dir_all(dir).unwrap();
@@ -555,13 +555,13 @@ fn save_as_over_an_open_placeholder_changes_nothing(cx: &mut TestAppContext) {
     open(&workbench, &source, cx);
     open(&workbench, &target, cx);
     let save_as = |workbench: &mut Workbench, cx: &mut gpui::Context<Workbench>| workbench.do_save_as("file", &source, target.clone(), Default::default(), cx);
-    assert!(!workbench.update(cx, save_as));
+    assert_eq!(super::saved_now(workbench.update(cx, save_as)), Some(false));
     let shown = workbench.read_with(cx, |workbench, _| (workbench.editors.active().unwrap().document().open_error.clone(), workbench.notifications.model.items.first().map(|item| item.message.text())));
     let message = "Failed to save 'b.bin': The file is not displayed in the text editor because it is either binary or uses an unsupported text encoding.";
     assert_eq!(shown, (Some(crate::editor::OpenError::Binary(bytes.len() as u64)), Some(message.to_owned())));
     assert_eq!(std::fs::read(&target).unwrap(), bytes);
     run(&workbench, "workbench.action.closeActiveEditor", Vec::new(), cx);
-    assert!(workbench.update(cx, save_as));
+    assert_eq!(super::saved_now(workbench.update(cx, save_as)), Some(true));
     assert_eq!((std::fs::read_to_string(&target).unwrap(), active_text(&workbench, cx)), ("one".to_owned(), ("one".to_owned(), false)));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -583,19 +583,19 @@ fn save_as_to_a_missing_file_with_a_placeholder(cx: &mut TestAppContext) {
             workbench.editors_changed(cx);
             before();
             let saved = workbench.do_save_as("file", &source, target.to_path_buf(), Default::default(), cx);
-            (saved, workbench.editors.model("file", target).unwrap().document().open_error.clone())
+            (super::saved_now(saved), workbench.editors.model("file", target).unwrap().document().open_error.clone())
         })
     };
     let (locked, new, late) = (dir.join("locked.txt"), dir.join("new.txt"), dir.join("late.txt"));
-    assert_eq!(save_as(&locked, &|| (), cx), (false, Some(OpenError::NotFound)));
+    assert_eq!(save_as(&locked, &|| (), cx), (Some(false), Some(OpenError::NotFound)));
     assert!(!locked.exists());
-    assert_eq!(save_as(&new, &|| (), cx), (true, None));
+    assert_eq!(save_as(&new, &|| (), cx), (Some(true), None));
     assert_eq!(std::fs::read_to_string(&new).unwrap(), "one");
-    assert_eq!(save_as(&late, &|| std::fs::write(&late, "late").unwrap(), cx), (false, None));
+    assert_eq!(save_as(&late, &|| std::fs::write(&late, "late").unwrap(), cx), (Some(false), None));
     assert_eq!(std::fs::read_to_string(&late).unwrap(), "late");
     for (folder, created, left) in [("retry", None, "one"), ("conflict", Some("someone else's"), "someone else's"), ("empty", Some(""), "")] {
         let target = dir.join(folder).join("b.txt");
-        assert_eq!(save_as(&target, &|| (), cx), (false, None), "{folder}");
+        assert_eq!(save_as(&target, &|| (), cx), (Some(false), None), "{folder}");
         std::fs::create_dir(dir.join(folder)).unwrap();
         if let Some(created) = created {
             std::fs::write(&target, created).unwrap();
@@ -645,7 +645,7 @@ fn save_as_over_a_placeholder_takes_the_text_model_of_another_group(cx: &mut Tes
     });
     assert!(encoded.is_err(), "the file has unsaved text");
     open(&workbench, &source, cx);
-    assert!(workbench.update(cx, |workbench, cx| workbench.do_save_as("file", &source, target.clone(), Default::default(), cx)));
+    assert_eq!(super::saved_now(workbench.update(cx, |workbench, cx| workbench.do_save_as("file", &source, target.clone(), Default::default(), cx))), Some(true));
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "one");
     let texts = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.all_tabs().map(|tab| (tab.document().open_error.clone(), tab.document().lines.concat())).collect::<Vec<_>>());
     assert_eq!(texts(cx), vec![(None, "one".to_owned()); 2]);
@@ -831,7 +831,7 @@ fn save_as_over_a_file_open_in_another_group(cx: &mut TestAppContext) {
     open(&workbench, &target, cx);
     crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
     open(&workbench, &source, cx);
-    assert!(workbench.update(cx, |workbench, cx| workbench.do_save_as("file", &source, target.clone(), Default::default(), cx)));
+    assert_eq!(super::saved_now(workbench.update(cx, |workbench, cx| workbench.do_save_as("file", &source, target.clone(), Default::default(), cx))), Some(true));
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "one");
     type_text(&workbench, "new ", cx);
     let tabs = workbench.read_with(cx, |workbench, _| workbench.editors.all_tabs().filter(|tab| tab.document().scheme == "file").map(|tab| (tab.document().path.clone(), tab.document().lines.concat(), tab.preview)).collect::<Vec<_>>());

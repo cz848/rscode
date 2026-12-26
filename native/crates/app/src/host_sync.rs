@@ -794,6 +794,7 @@ fn selections(editor: &OpenEditor) -> Value {
         utf16_len(&lines[position.line].chars().take(position.column).collect::<String>()) + 1
     };
     let selection = |&Selection { anchor, head }: &Selection| {
+        let (anchor, head) = (clamp(anchor), clamp(head));
         json!({ "selectionStartLineNumber": anchor.line + 1, "selectionStartColumn": column(anchor), "positionLineNumber": head.line + 1, "positionColumn": column(head) })
     };
     Value::Array(editor.selections.iter().map(selection).collect())

@@ -1421,6 +1421,11 @@ pub(super) fn stat(path: &Path) -> Option<Stat> {
     Some((metadata.modified().ok()?, metadata.len()))
 }
 
+/// The answer of a save that finished without waiting, as a file save does.
+pub(super) fn saved_now(mut saved: oneshot::Receiver<bool>) -> Option<bool> {
+    saved.try_recv().ok().flatten()
+}
+
 /// The editor a Save As started from, as it was then. The model is not kept: closing its last editor disposes it,
 /// which ties its undo history to its text (`EditorGroup::keep_or_dispose`).
 struct SavedSource {
