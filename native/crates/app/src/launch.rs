@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 /// (`isLaunchedFromCli` of its `userEnv`), or a `--status` request answered with the
 /// main process diagnostics (main.ts asks the `diagnostics` channel of the same socket).
 pub enum Launch {
-    Open { args: Vec<String>, cwd: PathBuf, launched_from_cli: bool },
+    Open { args: Vec<String>, cwd: PathBuf, launched_from_cli: bool, reply: futures::channel::oneshot::Sender<()> },
     Status(futures::channel::oneshot::Sender<crate::diagnostics::MainDiagnostics>),
 }
 
@@ -324,10 +324,25 @@ fn handle_client(
     let args = message["args"].as_array().into_iter().flatten().filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
     let cwd = PathBuf::from(message["cwd"].as_str().unwrap_or_default());
     let launched_from_cli = message["launchedFromCli"] == true;
-    if sender.unbounded_send(Launch::Open { args, cwd, launched_from_cli }).is_err() {
+    let (reply, mut handled) = futures::channel::oneshot::channel();
+    if sender.unbounded_send(Launch::Open { args, cwd, launched_from_cli, reply }).is_err() {
         return;
     }
-    let _ = (&stream).write_all(b"ok\n");
+    // Acknowledge dispatch by the main-thread consumer, not enqueueing or eventual window creation.
+    let deadline = Instant::now() + IPC_IO_TIMEOUT;
+    loop {
+        if stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
+            return;
+        }
+        match handled.try_recv() {
+            Ok(Some(())) => {
+                let _ = (&stream).write_all(b"ok\n");
+                return;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => return,
+        }
+    }
 }
 
 /// The first instance: each second instance's launch, answered once it is read.
@@ -428,16 +443,18 @@ fn listen_with_max_line_bytes(socket: &Path, max_line_bytes: usize) -> Option<Un
 }
 
 /// Opens each launch until the app quits.
-pub fn handle_launches(mut launches: UnboundedReceiver<Launch>, cx: &mut App) {
+pub fn handle_launches(mut launches: UnboundedReceiver<Launch>, cx: &mut App) -> gpui::Task<()> {
     cx.spawn(async move |cx| {
         while let Some(launch) = launches.next().await {
-            let _ = cx.update(|cx| match launch {
-                Launch::Open { args, cwd, launched_from_cli } => crate::workbench::host::start_open_window(args, cwd, false, launched_from_cli, cx),
-                Launch::Status(reply) => drop(reply.send(main_diagnostics(cx))),
-            });
+            match launch {
+                Launch::Open { args, cwd, launched_from_cli, reply } => {
+                    cx.update(|cx| crate::workbench::host::start_open_window(args, cwd, false, launched_from_cli, cx));
+                    let _ = reply.send(());
+                }
+                Launch::Status(reply) => drop(reply.send(cx.update(main_diagnostics))),
+            }
         }
     })
-    .detach();
 }
 
 /// `getMainDiagnostics`: the open windows with their titles and folders, and the extension hosts by name.
@@ -519,9 +536,14 @@ mod tests {
         }
         let mut launches = listen(&socket).unwrap();
         let args = vec!["rscode".to_owned(), "folder".to_owned()];
-        assert!(send_to_running_instance(&socket, &args, Path::new("/tmp")));
-        let Some(Launch::Open { args: sent, cwd, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
+        let client = std::thread::spawn({
+            let (socket, args) = (socket.clone(), args.clone());
+            move || send_to_running_instance(&socket, &args, Path::new("/tmp"))
+        });
+        let Some(Launch::Open { args: sent, cwd, reply, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
         assert_eq!((sent, cwd), (args, PathBuf::from("/tmp")));
+        reply.send(()).unwrap();
+        assert!(client.join().unwrap(), "the consumer's dispatch is acknowledged");
         let request = std::thread::spawn({
             let socket = socket.clone();
             move || request_main_diagnostics(&socket)
@@ -529,6 +551,27 @@ mod tests {
         let Some(Launch::Status(reply)) = futures::executor::block_on(launches.next()) else { panic!("a status request") };
         reply.send(crate::diagnostics::MainDiagnostics { main_pid: 7, ..Default::default() }).unwrap();
         assert_eq!(request.join().unwrap().map(|info| info.main_pid), Some(7));
+        shutdown();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_discarded_launch_is_not_acknowledged() {
+        let _guard = TEST_LISTENER_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = std::env::temp_dir().join(format!("rscode-launch-discard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = socket_path(&dir);
+        let mut launches = listen(&socket).unwrap();
+        let args = vec!["rscode".to_owned(), "folder".to_owned()];
+        let client = std::thread::spawn({
+            let (socket, args) = (socket.clone(), args.clone());
+            move || send_to_running_instance(&socket, &args, Path::new("/tmp"))
+        });
+        let Some(Launch::Open { reply, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
+        launches.close();
+        drop(reply);
+        assert!(!client.join().unwrap(), "a discarded launch is not acknowledged");
         shutdown();
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -542,6 +585,8 @@ mod tests {
         let socket = socket_path(&dir);
         let _launches = listen(&socket).unwrap();
         let mut stalled = Stream::connect(&socket).unwrap();
+        // macOS rejects SO_RCVTIMEO once the peer's socket is fully closed.
+        stalled.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         // Hold a partial line open without a trailing newline so shutdown must not wait for a client read timeout.
         stalled.write_all(b"{\"args\":[\"partial\"").unwrap();
         std::thread::sleep(Duration::from_millis(20));
@@ -550,7 +595,6 @@ mod tests {
         assert_eq!(released.as_deref(), Some(socket.as_path()));
         assert!(started.elapsed() < Duration::from_secs(1), "shutdown waited {:?} on a stalled client", started.elapsed());
         // The client worker must already have exited and closed its server end before shutdown returned.
-        stalled.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         let mut byte = [0u8; 1];
         assert_eq!(stalled.read(&mut byte).unwrap(), 0, "shutdown must join client workers before returning");
         drop(stalled);
@@ -586,11 +630,16 @@ mod tests {
         }
 
         let args = vec!["rscode".to_owned(), "after-status".to_owned()];
-        assert!(send_to_running_instance(&socket, &args, &dir), "ordinary launch must not be dropped while 16 diagnostics requests are pending");
-        let Some(Launch::Open { args: sent, cwd, .. }) = futures::executor::block_on(launches.next()) else {
+        let launch_socket = socket.clone();
+        let launch_args = args.clone();
+        let launch_dir = dir.clone();
+        let launcher = std::thread::spawn(move || send_to_running_instance(&launch_socket, &launch_args, &launch_dir));
+        let Some(Launch::Open { args: sent, cwd, reply, .. }) = futures::executor::block_on(launches.next()) else {
             panic!("expected open launch");
         };
         assert_eq!((sent, cwd), (args, dir.clone()));
+        reply.send(()).unwrap();
+        assert!(launcher.join().unwrap(), "ordinary launch must not be dropped while 16 diagnostics requests are pending");
 
         for reply in pending_replies {
             reply.send(crate::diagnostics::MainDiagnostics { main_pid: 42, ..Default::default() }).unwrap();
@@ -630,11 +679,12 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         held.pop();
 
-        assert!(launcher.join().unwrap(), "client should retry on busy until a slot opens");
-        let Some(Launch::Open { args: sent, cwd, .. }) = futures::executor::block_on(launches.next()) else {
+        let Some(Launch::Open { args: sent, cwd, reply, .. }) = futures::executor::block_on(launches.next()) else {
             panic!("expected retried open launch");
         };
         assert_eq!((sent, cwd), (args, dir.clone()));
+        reply.send(()).unwrap();
+        assert!(launcher.join().unwrap(), "client should retry on busy until a slot opens");
 
         shutdown();
         drop(held);
@@ -654,11 +704,16 @@ mod tests {
         let mut args = Vec::with_capacity(12_001);
         args.push("rscode".to_owned());
         args.extend((0..12_000).map(|_| item.clone()));
-        assert!(send_to_running_instance(&socket, &args, &dir), "launch payload above 1 MiB should reach the running instance");
-        let Some(Launch::Open { args: sent, cwd, .. }) = futures::executor::block_on(launches.next()) else {
+        let launch_socket = socket.clone();
+        let launch_args = args.clone();
+        let launch_dir = dir.clone();
+        let launcher = std::thread::spawn(move || send_to_running_instance(&launch_socket, &launch_args, &launch_dir));
+        let Some(Launch::Open { args: sent, cwd, reply, .. }) = futures::executor::block_on(launches.next()) else {
             panic!("expected large open launch");
         };
         assert_eq!((sent, cwd), (args, dir.clone()));
+        reply.send(()).unwrap();
+        assert!(launcher.join().unwrap(), "launch payload above 1 MiB should reach the running instance");
 
         shutdown();
         let _ = std::fs::remove_dir_all(&dir);
@@ -681,11 +736,16 @@ mod tests {
 
         // A follow-up valid launch arrives as the next message, proving the oversized one was rejected and the slot freed.
         let small = vec!["rscode".to_owned(), "after-too-large".to_owned()];
-        assert!(send_to_running_instance(&socket, &small, &dir));
-        let Some(Launch::Open { args: sent, cwd, .. }) = futures::executor::block_on(launches.next()) else {
+        let launch_socket = socket.clone();
+        let launch_args = small.clone();
+        let launch_dir = dir.clone();
+        let launcher = std::thread::spawn(move || send_to_running_instance(&launch_socket, &launch_args, &launch_dir));
+        let Some(Launch::Open { args: sent, cwd, reply, .. }) = futures::executor::block_on(launches.next()) else {
             panic!("expected follow-up open launch");
         };
         assert_eq!((sent, cwd), (small, dir.clone()));
+        reply.send(()).unwrap();
+        assert!(launcher.join().unwrap());
 
         shutdown();
         let _ = std::fs::remove_dir_all(&dir);

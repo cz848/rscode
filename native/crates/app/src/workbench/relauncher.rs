@@ -120,7 +120,7 @@ fn relaunch_with(executable: std::path::PathBuf, args: Vec<std::ffi::OsString>, 
             Err((error, restored)) => {
                 eprintln!("relaunching: {error}");
                 if let Some(launches) = restored {
-                    let _ = cx.update(|cx| crate::launch::handle_launches(launches, cx));
+                    let _ = cx.update(|cx| crate::launch::handle_launches(launches, cx)).detach();
                 }
             }
         }
@@ -166,7 +166,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let socket = crate::launch::socket_path(&dir);
         let launches = crate::launch::listen(&socket).unwrap();
-        cx.update(|cx| crate::launch::handle_launches(launches, cx));
+        cx.update(|cx| crate::launch::handle_launches(launches, cx)).detach();
         cx.update(|cx| super::relaunch_with(dir.join("missing-rscode-binary"), Vec::new(), cx));
         cx.run_until_parked();
         let status_socket = socket.clone();
