@@ -417,6 +417,44 @@ fn closing_the_notebooks_source_does_not_publish_it_or_detach_the_existing_view(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// notebookEditorInput.ts `save` (fileCommands.ts `saveSelectedEditors` saves the active editor input): with the cursor
+/// in a cell both save commands write the notebook, not the cell's text model.
+#[gpui::test]
+fn a_save_with_the_cursor_in_a_cell_writes_the_notebook(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let path = dir.join("folder/a.tnb");
+    std::fs::write(&path, "saved").unwrap();
+    let uri = crate::uri::Uri::file(&path.to_string_lossy());
+    let key = crate::notebook::uri_string(&uri.to_json());
+    let (workbench, receiver, cx) = open_with_notebooks(cx, &dir);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_notebook(uri.to_json(), NOTEBOOK.into(), json!({}), window, cx)));
+    cx.run_until_parked();
+    answer(next_message(&receiver, "resolveTextContent"), json!("saved"), cx);
+    answer(next_message(&receiver, "$dataToNotebook"), notebook_data("x"), cx);
+    for (command, source, encoded, written) in [("workbench.action.files.save", "1x", "T05F", "ONE"), ("workbench.action.files.saveWithoutFormatting", "11x", "VFdP", "TWO")] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            window.focus(&workbench.editor_focus, cx);
+            _ = workbench.execute_command("type", vec![json!({ "text": "1" })], window, cx);
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(workbench.editors.active().unwrap().document().scheme, crate::notebook::CELL_SCHEME, "the cursor is in the cell");
+            assert!(workbench.host.notebooks.model(&key).unwrap().dirty);
+        });
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command(command, vec![], window, cx));
+        cx.run_until_parked();
+        let to_data = next_message(&receiver, "$notebookToData");
+        assert_eq!(to_data.args[1]["$withBuffers"]["cells"][0]["source"], source, "{command}");
+        answer(to_data, json!({ "$vsbuffer": encoded }), cx);
+        let write = receiver.try_iter().find_map(|message| message.files).expect("the bytes are written");
+        write.run(&mut files::disk::Disk);
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written, "{command}");
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.host.notebooks.model(&key).unwrap().dirty), "{command}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// notebookEditorModel.ts with workingCopyBackupTracker.ts: a dirty notebook backs up the serializer's bytes as a
 /// `notebook/<type>/<type>` working copy, a quit keeps it, the next window opens the notebook in the background
 /// from it (`$dataToNotebook` of the backed up bytes) and dirty, and a revert drops the backup.
