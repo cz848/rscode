@@ -2264,7 +2264,7 @@ impl EditorGroup {
     }
 
     fn save_view_state_with_viewport(&mut self, editor: &OpenEditor, viewport: Viewport) {
-        if on_disk(&editor.document().scheme) {
+        if on_disk(&editor.document().scheme) && editor.document().open_error.is_none() {
             self.view_states.save(&editor.document().uri_string(), editor.view_state(viewport));
         }
     }
