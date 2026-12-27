@@ -57,6 +57,22 @@ impl Workbench {
         names.extend(self.host.notebooks.models.iter().filter(|model| model.dirty).map(|model| crate::notebook::label(&model.uri)));
         names
     }
+
+    /// The modified working copies by resource, as `modified_working_copy_names` lists them: a shutdown answer
+    /// applies only to the copies its prompt named, so a copy dirtied or swapped in while the prompt waits
+    /// vetoes the shutdown instead of being saved or reverted unseen.
+    fn modified_working_copies(&self) -> Vec<(String, std::path::PathBuf)> {
+        let mut copies: Vec<(String, std::path::PathBuf)> = self
+            .dirty_editors_in_groups()
+            .into_iter()
+            .map(|(group, index)| {
+                let document = self.editors.editor_model(&self.group_editors(group)[index]).document();
+                (document.scheme.clone(), document.path.clone())
+            })
+            .collect();
+        copies.extend(self.host.notebooks.models.iter().filter(|model| model.dirty).map(|model| ("notebook".to_owned(), std::path::PathBuf::from(model.uri_string()))));
+        copies
+    }
     pub(super) fn register_lifecycle_commands(&mut self) {
         // menubar.ts: the Quit item asks first with `window.confirmBeforeClose`; the command itself does not.
         self.commands.register("workbench.action.quit", |_, args, window, cx| {
@@ -432,13 +448,19 @@ async fn backup_failed(workbench: &WeakEntity<Workbench>, reason: ShutdownReason
 /// `confirmBeforeShutdown`: Save saves every modified editor and vetoes unless all saved, Don't Save reverts them,
 /// Cancel vetoes.
 async fn confirm_before_shutdown(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext) -> bool {
-    let Ok(confirm) = workbench.update_in(cx, |workbench, window, cx| {
+    let Ok((confirm, asked)) = workbench.update_in(cx, |workbench, window, cx| {
         let names = workbench.modified_working_copy_names();
-        workbench.show_save_confirm(&names, window, cx)
+        (workbench.show_save_confirm(&names, window, cx), workbench.modified_working_copies())
     }) else {
         return false;
     };
-    match confirm.await.unwrap_or(ConfirmResult::Cancel) {
+    let answer = confirm.await.unwrap_or(ConfirmResult::Cancel);
+    // The answer covers the copies the prompt named: one dirtied or swapped in while it waited was never
+    // asked about, so the shutdown vetoes and asks again with the new set instead of saving or reverting it.
+    if answer != ConfirmResult::Cancel && workbench.update(cx, |workbench, _| workbench.modified_working_copies().iter().any(|copy| !asked.contains(copy))).unwrap_or(false) {
+        return true;
+    }
+    match answer {
         ConfirmResult::Save => {
             let Ok(saves) = workbench.update(cx, |workbench, cx| {
                 let dirty = workbench.dirty_editors_in_groups();

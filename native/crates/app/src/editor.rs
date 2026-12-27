@@ -1368,7 +1368,7 @@ impl EditorGroup {
     /// The model an editor of any group edits: a diff or merge editor's edited side, else the editor's own.
     pub fn editor_model<'a>(&'a self, tab: &'a OpenEditor) -> &'a OpenEditor {
         match self.edited_side(tab.model_id) {
-            Some(side) => self.model(&side.scheme, &side.path).expect("a diff or merge editor's models stay open"),
+            Some(side) => self.model(&side.scheme, &side.path).unwrap_or(tab),
             None => tab,
         }
     }

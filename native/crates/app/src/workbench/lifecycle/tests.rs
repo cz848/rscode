@@ -93,6 +93,31 @@ fn dont_save_reverts_and_shuts_down(cx: &mut TestAppContext) {
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
 
+/// The shutdown prompt names a.txt; b.txt dirtied while it waits was never asked about, so Don't Save
+/// vetoes instead of reverting either file, and the next shutdown asks about both.
+#[gpui::test]
+fn a_copy_dirtied_while_the_shutdown_prompt_waits_vetoes_it(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.hotExit": "off", "window.dialogStyle": "custom" }"#);
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    let shut_down = Rc::new(Cell::new(false));
+    let done = shut_down.clone();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = false;
+        workbench.shutdown(ShutdownReason::Quit, window, cx, move |_, _, _| done.set(true));
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(dir.join("b.txt"), true, window, cx);
+        _ = workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx);
+        workbench.close_custom_dialog(1, cx); // Don't Save, asked about a.txt only
+    });
+    cx.run_until_parked();
+    assert!(!shut_down.get());
+    assert!(a_is_dirty(&workbench, cx, &dir));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("b.txt")).unwrap().is_dirty()));
+}
+
 /// rscode#131: the quit runs in the window that asked for it, whose state is still saved as the last active one.
 #[gpui::test]
 fn quitting_the_only_window_saves_it_as_the_last_active_window(cx: &mut TestAppContext) {
