@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Builds the release binary, gates on `cargo check --release`, backs up and replaces the executable
+# of /Applications/RSCode.app, and re-signs the app with the local self-signed identity.
+# Usage: port/tools/macos/local-install
+# Env: APP, IDENTITY, KEYCHAIN, ENTITLEMENTS, BACKUP_DIR, GHOSTTY_SOURCE_DIR, ZIG, CARGO_TARGET_DIR, SKIP_CODICONS=1
+# Requires cmake, zig (or ZIG), cargo-gc, GHOSTTY_SOURCE_DIR, and the local signing keychain entitlements.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../../.." && pwd)
+source "$root/port/tools/lib/vscode-src.sh"
+
+[[ $(uname -s) == Darwin ]] || { echo 'local-install runs on macOS only' >&2; exit 1; }
+app=${APP:-/Applications/RSCode.app}
+bin="$app/Contents/MacOS/rscode"
+identity=${IDENTITY:-RSCode Local Signing}
+keychain=${KEYCHAIN:-$HOME/Library/Keychains/rscode-signing-2.keychain-db}
+entitlements=${ENTITLEMENTS:-$HOME/Library/Application Support/RSCodeSigning/rscode.entitlements}
+zig=${ZIG:-$(command -v zig || true)}
+ghostty=${GHOSTTY_SOURCE_DIR:-}
+
+for required in "$app" "$bin" "$keychain" "$entitlements"; do
+  [[ -e $required ]] || { echo "Missing $required" >&2; exit 1; }
+done
+if ! security find-identity -v -p codesigning "$keychain" | grep -q "\"$identity\""; then
+  echo "No valid '$identity' signing identity in $keychain; import the certificate and private key before installing" >&2
+  exit 1
+fi
+[[ -n $ghostty && -d $ghostty ]] || { echo 'Set GHOSTTY_SOURCE_DIR to the Ghostty source tree' >&2; exit 1; }
+[[ -n $zig && -x $zig ]] || { echo 'Set ZIG to the zig executable or put zig on PATH' >&2; exit 1; }
+command -v cmake >/dev/null || { echo 'cmake is required on PATH' >&2; exit 1; }
+command -v cargo >/dev/null || { echo 'cargo is required on PATH' >&2; exit 1; }
+cargo gc --version >/dev/null 2>&1 || { echo 'cargo-gc is required (cargo gc --version)' >&2; exit 1; }
+if [[ -n $(find "$app" -name '*.cstemp' -print -quit) ]]; then
+  echo "Stale codesign temporary file in $app; remove it after confirming before retrying" >&2
+  exit 1
+fi
+
+export VSCODE_SRC GHOSTTY_SOURCE_DIR="$ghostty" ZIG="$zig"
+# codesign resolves identities through the user search list even with --keychain (see macos-sign).
+# Put the local signing keychain first so stale identities in other keychains are not consulted.
+mapfile -t search < <(security list-keychains | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')
+ordered=("$keychain")
+for item in "${search[@]}"; do
+  [[ $item == "$keychain" ]] && continue
+  ordered+=("$item")
+done
+security list-keychains -d user -s "${ordered[@]}"
+
+if [[ ${SKIP_CODICONS:-} != 1 ]]; then
+  "$root/port/tools/build/fetch-codicons"
+fi
+
+# Release-only cfg errors are invisible to debug tests; check before the full build.
+(cd "$root/native" && cargo check --release -p app --offline)
+(cd "$root/native" && cargo gc build --release -p app --offline)
+
+if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
+  case "$CARGO_TARGET_DIR" in
+    /*) built="$CARGO_TARGET_DIR/release/rscode" ;;
+    *) built="$root/native/$CARGO_TARGET_DIR/release/rscode" ;;
+  esac
+else
+  built="$root/native/target/release/rscode"
+fi
+[[ -f $built ]] || { echo "Build output missing: $built" >&2; exit 1; }
+
+backup="${BACKUP_DIR:-/tmp}/rscode-prev-$(date +%Y%m%d-%H%M%S).bak"
+cp -p "$bin" "$backup"
+rm -f "$bin"
+cp "$built" "$bin"
+chmod 755 "$bin"
+
+codesign --force --keychain "$keychain" --sign "$identity" --entitlements "$entitlements" "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
+codesign -d -r- "$app" | head -3
+echo "installed $(shasum -a 256 "$bin" | cut -d' ' -f1) into $bin"
+echo "previous binary backed up at $backup"
+echo 'Restart RSCode to load the new binary.'

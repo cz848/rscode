@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Downloads the @vscode/codicons version pinned by upstream/pnpm-lock.yaml, verifies its sha512
+# integrity, and unpacks it into $VSCODE_SRC/node_modules/@vscode/codicons for Rust tests.
+# Usage: port/tools/build/fetch-codicons
+set -euo pipefail
+source "$(dirname "$0")/../lib/vscode-src.sh"
+root=$(cd "$(dirname "$0")/../../.." && pwd)
+lock="$root/upstream/pnpm-lock.yaml"
+
+version=$(awk '
+  /^  \.:$/ { in_root = 1; next }
+  in_root && /^  [^ ]/ { in_root = 0 }
+  in_root && /^      '\''@vscode\/codicons'\'':/ { found = 1; next }
+  found && /^        version: / { print $2; exit }
+' "$lock")
+if [[ -z $version ]]; then
+  echo "No root @vscode/codicons version in $lock" >&2
+  exit 1
+fi
+
+integrity=$(awk -v key="  '@vscode/codicons@$version':" '
+  $0 == key { found = 1; next }
+  found && /resolution: \{integrity: sha512-/ { sub(/.*integrity: /, ""); sub(/\}.*/, ""); print; exit }
+' "$lock")
+if [[ -z $integrity ]]; then
+  echo "No sha512 integrity for @vscode/codicons@$version in $lock" >&2
+  exit 1
+fi
+
+dest="$VSCODE_SRC/node_modules/@vscode/codicons"
+if [[ -f $dest/package.json ]] && grep -q "\"version\": \"$version\"" "$dest/package.json" && [[ -f $dest/src/template/mapping.json ]]; then
+  echo "@vscode/codicons@$version already present in $dest"
+  exit 0
+fi
+
+tgz=$(mktemp "${TMPDIR:-/tmp}/codicons-$version.XXXXXX.tgz")
+trap 'rm -f "$tgz"' EXIT
+curl -fsSL -o "$tgz" "https://registry.npmjs.org/@vscode/codicons/-/codicons-$version.tgz"
+actual="sha512-$(openssl dgst -sha512 -binary "$tgz" | openssl base64 -A)"
+if [[ $actual != "$integrity" ]]; then
+  echo "integrity mismatch for @vscode/codicons@$version: got $actual, expected $integrity" >&2
+  exit 1
+fi
+
+mkdir -p "$dest"
+tar -xzf "$tgz" --strip-components=1 -C "$dest"
+echo "@vscode/codicons@$version verified and unpacked into $dest"
