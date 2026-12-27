@@ -135,7 +135,7 @@ exports.create = function ({ pluginManager, lazyClientHost, workspaceState }) {
 	const updatesImportsOnMove = uri => readUnifiedConfig('updateImportsOnFileMove.enabled', 'prompt', {
 		scope: null,
 		fallbackSection: doesResourceLookLikeATypeScriptFile(uri) ? 'typescript' : 'javascript',
-	}) !== 'never';
+	});
 	const updatesImportsOnPaste = document => readUnifiedConfig('updateImportsOnPaste.enabled', true, {
 		scope: document,
 		fallbackSection: document.languageId.startsWith('typescript') ? 'typescript' : 'javascript',

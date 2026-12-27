@@ -1,5 +1,7 @@
 // Bundled at package time (package.ts::bundleClient) into the TypeScript extension's out/tsrs-client.js. The editor
 // features are Microsoft's TypeScript 7 client, fetched at a pinned commit; tsrs.js decides when to start it.
+import { existsSync, readdirSync } from 'node:fs';
+import { basename } from 'node:path';
 import * as vscode from 'vscode';
 import { ActiveJsTsEditorTracker } from '../../../native/target/tsrs/typescript/packages/vscode-typescript/src/activeJsTsEditorTracker';
 import { Client } from '../../../native/target/tsrs/typescript/packages/vscode-typescript/src/client';
@@ -24,7 +26,7 @@ const noTelemetry: TelemetryReporter = {
 export function createClient(
 	exe: { path: string; version: string },
 	output: vscode.LogOutputChannel,
-	updatesImportsOnMove: (newUri: vscode.Uri) => boolean,
+	updatesImportsOnMove: (newUri: vscode.Uri) => string,
 	updatesImportsOnPaste: (document: vscode.TextDocument) => boolean,
 	mdxContributions: (mdx: vscode.Extension<unknown> | undefined) => SerializedContentMapperContribution[],
 ) {
@@ -39,9 +41,31 @@ export function createClient(
 	const options = client['clientOptions'];
 	options.initializationOptions.enableTelemetry = false;
 	options.middleware!.workspace!.willRenameFiles = async (event, next) => {
-		const files = event.files.filter(file => updatesImportsOnMove(file.newUri));
-		return files.length ? next({ ...event, files }) : undefined;
+		const candidates = event.files.map(file => ({ file, setting: updatesImportsOnMove(file.newUri) }))
+			.filter(({ setting }) => setting !== 'never');
+		if (!candidates.length) return undefined;
+		if (candidates.some(({ setting }) => setting === 'prompt')) {
+			const no = { title: vscode.l10n.t('No'), isCloseAffordance: true };
+			const yes = { title: vscode.l10n.t('Yes') };
+			const always = { title: vscode.l10n.t('Always') };
+			const never = { title: vscode.l10n.t('Never') };
+			const response = await vscode.window.showInformationMessage(
+				candidates.length === 1
+					? vscode.l10n.t("Update imports for '{0}'?", basename(candidates[0].file.newUri.fsPath))
+					: vscode.l10n.t('Update imports for the following {0} files?', candidates.length),
+				{ modal: true }, no, yes, always, never);
+			if (response === always || response === never) {
+				const config = vscode.workspace.getConfiguration('js/ts');
+				void config.update('updateImportsOnFileMove.enabled', response === always ? 'always' : 'never',
+					configTargetScope(config, 'updateImportsOnFileMove.enabled'));
+			}
+			if (response !== yes && response !== always) return undefined;
+		}
+		return next({ ...event, files: candidates.map(({ file }) => file) });
 	};
+	// tsrs publishes tsconfig diagnostics under a lower-cased path on macOS, which does not match an open document in a
+	// folder with capitals. Restore the real path casing without resolving symlinks.
+	options.middleware!.handleDiagnostics = (uri, diagnostics, next) => next(canonicalFileUri(uri), diagnostics);
 	// Content mappers run code a folder's tsconfig names, and a window stays trusted when an untrusted folder joins it.
 	// Client.start assigns this option, and vscode-languageclient reads it again when it restarts a crashed server.
 	const trustedFolders = new Set<string>();
@@ -89,6 +113,25 @@ export function createClient(
 			await client.dispose();
 		},
 	};
+}
+
+function configTargetScope(config: vscode.WorkspaceConfiguration, name: string) {
+	const inspected = config.inspect(name);
+	if (inspected?.workspaceFolderValue) return vscode.ConfigurationTarget.WorkspaceFolder;
+	if (inspected?.workspaceValue) return vscode.ConfigurationTarget.Workspace;
+	return vscode.ConfigurationTarget.Global;
+}
+
+function canonicalFileUri(uri: vscode.Uri) {
+	if (process.platform !== 'darwin' || uri.scheme !== 'file' || !existsSync(uri.fsPath)) return uri;
+	let current = '/';
+	for (const part of uri.fsPath.split('/')) {
+		if (!part) continue;
+		const match = readdirSync(current).find(entry => entry.toLowerCase() === part.toLowerCase());
+		if (match === undefined) return uri;
+		current = current === '/' ? `/${match}` : `${current}/${match}`;
+	}
+	return current === uri.fsPath ? uri : uri.with({ path: current });
 }
 
 function showVersion(version: string) {
