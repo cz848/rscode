@@ -1402,7 +1402,7 @@ impl Workbench {
         })
         .detach();
         workbench.native_title_bar = match OS {
-            Os::Macintosh => workbench.setting("window.nativeTabs") == true,
+            Os::Macintosh => workbench.setting("window.nativeTabs") == true || workbench.setting("window.nativeFullScreen") == false,
             _ => workbench.setting("window.titleBarStyle") == "native",
         };
         workbench.window_controls_hidden = workbench.setting("window.controlsStyle") == "hidden";

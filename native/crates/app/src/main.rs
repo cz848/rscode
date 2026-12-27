@@ -637,12 +637,17 @@ fn the_disable_flags_come_from_the_window_s_own_command_line() {
 /// windows.ts `defaultBrowserWindowOptions`: use the product's short name to opt into macOS window tabs.
 /// `native_title_bar` is the style a window that loads again was created with, else the settings decide.
 fn main_window_options(os: keybindings::Os, native_title_bar: Option<bool>, setting: impl Fn(&str) -> Option<serde_json::Value>) -> WindowOptions {
-    // window.ts `getTitleBarStyle`: tabs require the native title bar, including its buttons and drag region.
-    if os == keybindings::Os::Macintosh && native_title_bar.unwrap_or_else(|| setting("window.nativeTabs") == Some(json!(true))) {
-        return WindowOptions { tabbing_identifier: Some(product::name_short().to_owned()), ..Default::default() };
+    let native_tabs = os == keybindings::Os::Macintosh && setting("window.nativeTabs") == Some(json!(true));
+    // window.ts `getTitleBarStyle`: native tabs and simple full screen force the native title bar on macOS.
+    let native_title_bar = native_title_bar.unwrap_or_else(|| match os {
+        keybindings::Os::Macintosh => native_tabs || setting("window.nativeFullScreen") == Some(json!(false)),
+        _ => setting("window.titleBarStyle") == Some(json!("native")),
+    });
+    if os == keybindings::Os::Macintosh && native_title_bar {
+        return WindowOptions { tabbing_identifier: native_tabs.then(|| product::name_short().to_owned()), ..Default::default() };
     }
     // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
-    let window_decorations = workbench::title_bar_style::window_options_decorations(native_title_bar.unwrap_or_else(|| setting("window.titleBarStyle") == Some(json!("native"))));
+    let window_decorations = workbench::title_bar_style::window_options_decorations(native_title_bar);
     let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
     WindowOptions { titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_decorations, ..Default::default() }
 }
@@ -671,6 +676,30 @@ fn native_tabs_use_the_product_identifier_and_native_title_bar_only_on_macos() {
     let titlebar = window.titlebar.unwrap();
     assert!(!titlebar.appears_transparent);
     assert_eq!(titlebar.traffic_light_position, None);
+}
+
+/// window.ts `getTitleBarStyle`: with `window.nativeFullScreen` off on macOS, simple full screen forces the native
+/// title bar without opting the window into native tabs (microsoft/vscode#63291, rscode#393).
+#[test]
+fn simple_full_screen_forces_the_native_title_bar_without_native_tabs() {
+    use keybindings::Os;
+
+    let options = |native_full_screen: Option<serde_json::Value>, native_title_bar: Option<bool>| {
+        main_window_options(Os::Macintosh, native_title_bar, |key| match key {
+            "window.nativeFullScreen" => native_full_screen.clone(),
+            "window.titleBarStyle" => Some(json!("custom")),
+            _ => None,
+        })
+    };
+    let native = options(Some(json!(false)), None);
+    assert_eq!(native.tabbing_identifier, None);
+    assert!(!native.app_owns_titlebar_drag);
+    assert!(!native.titlebar.unwrap().appears_transparent);
+    assert!(options(Some(json!(true)), None).app_owns_titlebar_drag);
+    assert!(options(None, None).app_owns_titlebar_drag);
+    let inherited = options(Some(json!(true)), Some(true));
+    assert_eq!(inherited.tabbing_identifier, None);
+    assert!(!inherited.app_owns_titlebar_drag);
 }
 
 /// `open_window` from a window's command: a failure is logged, the other windows stay.
