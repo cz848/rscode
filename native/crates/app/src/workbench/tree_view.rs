@@ -752,6 +752,10 @@ impl Workbench {
         let hover = self.tree_item_hover(id, tree, item);
         let checkbox = item.checked().map(|checked| self.tree_item_checkbox(id, &handle, checked, selected, cx));
         let label = self.tree_item_label(item);
+        let decoration = self.tree_item_decoration(item);
+        let decoration_color = self.decoration_color(decoration.as_ref(), self.setting("explorer.decorations.colors") != Value::Bool(false));
+        let badge = self.decoration_badge(decoration.as_ref(), foreground).filter(|_| self.setting("explorer.decorations.badges") != Value::Bool(false));
+        let badge_handle = handle.clone();
         // `description: true`: the resource's folder as the label service shows it, relative to the workspace.
         let description = match item.dto["description"] {
             Value::Bool(true) => super::host_requests::uri_parts(&item.dto["resourceUri"]).ok().and_then(|(_, path)| path.parent().map(|folder| crate::quick_input::path_label(folder, self.workspace()))),
@@ -803,6 +807,8 @@ impl Workbench {
             // iconLabel.ts: the label shrinks with an ellipsis once its description is gone.
             .child(div().min_w_0().truncate().when(item.strikethrough(), |label| label.line_through()).child(label))
             .children(description.map(|description| super::icon_label::label_description().flex_1().min_w_0().truncate().opacity(0.7).child(description)))
+            .children(badge.map(|badge| badge.debug_selector(move || format!("tree-badge-{badge_handle}"))))
+            .when_some(decoration_color, |row, color| row.text_color(color))
             .child(div().flex_none().ml_auto().invisible().group_hover(row_id, |actions| actions.visible()).when(selected || is_focus, |actions| actions.visible()).child(actions))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.tree_item_clicked(id, &clicked, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
@@ -844,6 +850,19 @@ impl Workbench {
                 Some(div().size(px(16.)).flex().items_center().justify_center().child(img(std::path::PathBuf::from(path)).size(px(16.))))
             }
         }
+    }
+
+    /// treeView.ts `renderElement`: a resource item's label takes `explorer.decorations`, as the Explorer's does.
+    fn tree_item_decoration(&self, item: &TreeItem) -> Option<crate::decorations::Decoration> {
+        let (scheme, path) = super::host_requests::uri_parts(&item.dto["resourceUri"]).ok()?;
+        (scheme == "file").then(|| {
+            let is_dir = match item.theme_icon() {
+                Some("file") => false,
+                Some("folder") => true,
+                _ => item.collapsible != Collapsible::None,
+            };
+            self.file_decoration(&path, is_dir)
+        }).flatten()
     }
 
     /// treeView.ts: a click selects the item, then runs its command (`resolveCommand` asks the host first when the

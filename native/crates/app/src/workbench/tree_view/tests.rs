@@ -507,3 +507,30 @@ fn a_file_icon_uri_is_opened_through_its_fs_path() {
     assert_eq!(super::icon_file_path(&json!({ "scheme": "https", "path": "/icon.svg" })).unwrap(), "/icon.svg");
     assert_eq!(super::icon_file_path(&json!({ "scheme": "file" })), None);
 }
+
+/// treeView.ts `TreeRenderer.renderElement`: a resource item's label takes the explorer's file decoration.
+#[gpui::test]
+fn a_resource_item_shows_its_file_decoration(cx: &mut TestAppContext) {
+    let file = std::env::temp_dir().join("rscode-tree-view-decoration.ts");
+    let mut dto = item("a", None, 0);
+    dto["resourceUri"] = json!({ "scheme": "file", "path": file.to_string_lossy() });
+    let children = [(Value::Null, json!([[0, dto, item("b", None, 0)]]))];
+    let (workbench, cx, receiver) = shown_tree("resource-decoration", json!({}), &children, false, cx);
+    let register = ForwardedRequest { req: 1, proxy: "MainThreadDecorations".into(), method: "$registerDecorationProvider".into(), args: vec![json!(7), json!("Git")] };
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(register, window, cx)));
+    draw(cx);
+    let request = receiver.try_iter().find(|message| message.method == "$provideDecorations").expect("the tree row asked for decorations");
+    assert_eq!(request.args[1][0]["uri"]["scheme"], "file");
+    let id = request.args[1][0]["id"].to_string();
+    let _ = request.reply.unwrap().send(Ok(json!({ id: [false, "Modified", "M", { "id": "gitDecoration.modifiedResourceForeground" }] })));
+    draw(cx);
+    let (letter, color, expected) = workbench.read_with(cx, |workbench, _| {
+        let item = &workbench.tree_views.trees[VIEW].items["a"];
+        let decoration = workbench.tree_item_decoration(item);
+        (decoration.as_ref().and_then(|decoration| decoration.letter.clone()), workbench.decoration_color(decoration.as_ref(), true), workbench.theme.color("gitDecoration.modifiedResourceForeground"))
+    });
+    assert_eq!(letter.as_deref(), Some("M"));
+    assert_eq!(color, expected);
+    assert!(cx.debug_bounds("tree-badge-a").is_some(), "the tree row draws the decoration badge");
+    assert!(cx.debug_bounds("tree-badge-b").is_none(), "an item without a resource has no decoration badge");
+}
