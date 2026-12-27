@@ -7,7 +7,7 @@ use files::watcher::{Change, ChangeType};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
 
-use crate::editor::Position;
+use crate::editor::{OpenError, Position};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
@@ -619,6 +619,24 @@ fn a_workspace_edit_of_a_placeholder_is_rejected(cx: &mut TestAppContext) {
     assert!(applied.is_err());
     assert_eq!(active_text(&workbench, cx), (String::new(), false));
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &text).is_none()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// rscode#1729: `workspace.applyEdit` resolves a too large file's placeholder from disk without the editor's limit,
+/// so the edit applies to the file's text upstream does, instead of rejecting it.
+#[gpui::test]
+fn a_workspace_edit_of_a_too_large_file_edits_its_text(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("edit-too-large", r#"{ "workbench.editorLargeFileConfirmation": 0.001 }"#, cx);
+    let file = dir.join("large.txt");
+    let bytes = vec![b'a'; 4096];
+    std::fs::write(&file, &bytes).unwrap();
+    open(&workbench, &file, cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().open_error.clone()), Some(OpenError::TooLarge(bytes.len() as u64)));
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 });
+    let edit = json!({ "resource": { "scheme": "file", "path": file.to_string_lossy() }, "textEdit": { "range": range, "text": "x" } });
+    let applied = workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&json!([edit]), &json!([]), files::operations::new_undo_group(), None, cx));
+    assert!(applied.is_ok(), "{applied:?}");
+    assert_eq!(active_text(&workbench, cx), (format!("x{}", String::from_utf8(bytes).unwrap()), true));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -13,7 +13,7 @@ use super::Workbench;
 use super::format::more_minimal_edits;
 use super::host_requests::{range, snippet_edits, uri_parts};
 use crate::editor::edit_stack::{ModelResource, MultiModelEditStackElement, SingleModelEditStackElement, UndoElement};
-use crate::editor::{EditReason, Position, SharedModel, TextDocument, expand_snippet, uri_string};
+use crate::editor::{EditReason, OpenError, Position, SharedModel, TextDocument, expand_snippet, uri_string};
 use crate::local_history;
 
 impl Workbench {
@@ -50,13 +50,26 @@ impl Workbench {
             }
         }
         // An editor placeholder's empty document is not the file's text. Checked before anything opens.
-        // shortcut: a too large file is rejected too, upgrade by reading it in the background without the editor's limit.
+        // A too large file's placeholder resolves from disk without the editor's limit, as upstream's text model
+        // resolver does; other placeholders are rejected before anything opens.
+        let mut too_large = Vec::new();
         for (scheme, path, _) in &resources {
-            if self.editors.model(scheme, path).is_some_and(|model| model.document().open_error.is_some()) {
-                return Err(serialized_error(&format!("Unable to resolve text model content for resource {}", uri_string(scheme, path))));
+            if let Some(editor) = self.editors.model(scheme, path)
+                && let Some(error) = editor.document().open_error.clone()
+            {
+                if matches!(error, OpenError::TooLarge(_)) && !editor.is_dirty() {
+                    too_large.push((scheme.to_string(), path.clone()));
+                } else {
+                    return Err(serialized_error(&format!("Unable to resolve text model content for resource {}", uri_string(scheme, path))));
+                }
             }
         }
-        let mut opened = false;
+        let mut opened = !too_large.is_empty();
+        for (scheme, path) in too_large {
+            let document = self.resolve_document(&scheme, &path, provider_files)?;
+            self.editors.resolve_placeholder(document);
+            self.bump_file_state_generation(&scheme, &path);
+        }
         for (scheme, path, _) in &resources {
             if self.editors.model(scheme, path).is_none() {
                 let document = self.resolve_document(scheme, path, provider_files)?;
