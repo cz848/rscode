@@ -802,6 +802,29 @@ fn a_snippet_in_the_scm_input_runs_a_session(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(user.parent().unwrap()).unwrap();
 }
 
+/// snippetController2.ts `_handleChoice`: a choice placeholder shows its options in a suggest widget and accepting one
+/// replaces the placeholder and moves to the next tabstop (rscode#437).
+#[gpui::test]
+fn snippet_choice_in_scm_input(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-input-snippet-choice", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::path::PathBuf::from("/w/keybindings.json"));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/zeta"), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench.focus_scm_input(window, cx);
+        drop(workbench.execute_command("editor.action.insertSnippet", vec![json!({ "snippet": "${1|yes,no|} ${2:tail}" })], window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.scm.model.provider(0).unwrap().input.value.clone()), "yes tail");
+    assert!(cx.debug_bounds("input-snippet-choice-0").is_some(), "the choice widget lists the first option");
+    assert!(cx.debug_bounds("input-snippet-choice-1").is_some(), "the choice widget lists the second option");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.scm.model.provider(0).unwrap().input.value.clone(), workbench.scm.input.selected_text())), ("no tail".to_owned(), "tail".to_owned()));
+}
+
 /// scmViewService.ts: a click selects one repository, Cmd+click adds one in `multiple` mode, `single` mode keeps the
 /// first shown, and `toggleRepositoryVisibility` in `single` mode swaps the shown repository.
 #[gpui::test]

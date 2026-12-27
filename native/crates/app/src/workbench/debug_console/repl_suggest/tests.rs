@@ -110,6 +110,22 @@ fn insert_snippet_writes_into_the_focused_console_input(cx: &mut TestAppContext)
     assert_eq!((value.as_str(), selected.as_str()), ("x = print(value, 1)", "value"));
 }
 
+/// A choice placeholder in the console input lists its options and clicking one replaces the placeholder, then moves
+/// to the next tabstop; the console's `acceptSuggestionOnEnter` stays off for ordinary completions.
+#[gpui::test]
+fn snippet_choice_in_console_input(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench(cx, json!({}));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.insertSnippet", vec![json!({ "snippet": "f(${1|yes,no|}, ${2:tail})" })], window, cx)));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_console.input.value.clone()), "f(yes, tail)");
+    assert!(cx.debug_bounds("input-snippet-choice-0").is_some(), "the choice widget lists the first option");
+    assert!(cx.debug_bounds("input-snippet-choice-1").is_some(), "the choice widget lists the second option");
+    let bounds = cx.debug_bounds("input-snippet-choice-1").expect("the second option");
+    cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.debug_console.input.value.clone(), workbench.debug_console.input.selected_text())), ("f(no, tail)".to_owned(), "tail".to_owned()));
+}
+
 /// repl.ts: the input is a code editor of its own, so the keys bound under `textInputFocus` edit it and move its caret,
 /// and leave the editor with the open file as it is.
 #[gpui::test]

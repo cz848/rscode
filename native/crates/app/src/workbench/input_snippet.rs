@@ -1,16 +1,19 @@
 //! snippetController2.ts in the inputs that are code editors upstream and that the port draws itself (`snippet_input`): an
 //! inserted snippet's session, which follows the input's edits, and the moves between its placeholders. An input has one
 //! cursor, so the other placeholders of the current index take the text of the one it is in.
-// shortcut: a choice placeholder writes its first option and shows no list, for want of a suggest widget in these inputs.
 
-use gpui::{Context, Window};
+use std::ops::Range;
+
+use gpui::{Context, MouseButton, Window, div, prelude::*, px};
 use serde_json::json;
 
 use super::Workbench;
 use super::input_box_view::InputId;
 use super::snippet_actions::snippet_input;
+use crate::commands::Outcome;
 use crate::editor::snippet_session::{Inserted, SnippetSession};
 use crate::editor::{Indentation, Position, Selection, SnippetText, end_of, text_between};
+use crate::filters::{FuzzyScoreOptions, fuzzy_score};
 use crate::input_box::InputBox;
 
 #[cfg(test)]
@@ -20,6 +23,16 @@ pub(super) struct InputSnippet {
     session: SnippetSession,
     /// The input's value as the session knows it: a value set from elsewhere ends it (`onDidChangeModelContent`'s `isFlush`).
     value: String,
+    /// The choice options shown while a choice placeholder is active (`snippetController2.ts` `_handleChoice`).
+    choice: Option<InputChoice>,
+}
+
+pub(super) struct InputChoice {
+    options: Vec<String>,
+    selected: usize,
+    /// The choice group that filled `options`, so a new choice resets the selection and unhides the widget.
+    key: Option<(Vec<String>, Position, Position)>,
+    hidden: bool,
 }
 
 fn lines(value: &str) -> Vec<String> {
@@ -70,7 +83,7 @@ impl InputSnippet {
                 session
             }
         };
-        InputSnippet { session, value: String::new() }.update_state(input)
+        InputSnippet { session, value: String::new(), choice: None }.update_state(input)
     }
 
     /// Runs an edit or a caret move of the input and follows it; `None` when it ends the session.
@@ -203,6 +216,29 @@ impl InputSnippet {
             return None;
         }
         self.value.clone_from(&input.value);
+        self.choice = match self.session.active_choice() {
+            Some((all, start, end)) => {
+                let key = Some((all.to_vec(), start, end));
+                let same = self.choice.as_ref().is_some_and(|choice| choice.key == key);
+                let hidden = same && self.choice.as_ref().is_some_and(|choice| choice.hidden);
+                let selected = self.choice.as_ref().filter(|_| same).map_or(0, |choice| choice.selected);
+                let word = text_between(&lines(&input.value), start, end);
+                let any_of_options = all.iter().any(|option| *option == word);
+                let word_low = word.to_lowercase();
+                let options: Vec<String> = all
+                    .iter()
+                    .filter(|option| any_of_options || word.is_empty() || fuzzy_score(&word, &word_low, 0, option, &option.to_lowercase(), 0, FuzzyScoreOptions::default()).is_some())
+                    .cloned()
+                    .collect();
+                if hidden || options.is_empty() {
+                    None
+                } else {
+                    let selected = selected.min(options.len() - 1);
+                    Some(InputChoice { options, selected, key, hidden })
+                }
+            }
+            None => None,
+        };
         Some(self)
     }
 
@@ -213,6 +249,134 @@ impl InputSnippet {
 }
 
 impl Workbench {
+    /// The focused snippet input showing a choice widget.
+    pub(super) fn focused_choice_input(&self, window: &Window) -> Option<InputId> {
+        self.focused_snippet_input(window).filter(|id| self.input_snippet(*id).and_then(|snippet| snippet.choice.as_ref()).is_some())
+    }
+
+    /// Intercepts the suggest commands while an input's snippet choice widget shows, delegating otherwise.
+    pub(super) fn register_input_snippet_choice_commands(&mut self) {
+        let moves = [
+            ("selectNextSuggestion", 1isize, true),
+            ("selectPrevSuggestion", -1, true),
+            ("selectNextPageSuggestion", 11, false),
+            ("selectPrevPageSuggestion", -11, false),
+        ];
+        for (id, delta, wrap) in moves {
+            let previous = self.commands.get(id);
+            self.commands.register(id, move |workbench, args, window, cx| {
+                let Some(id) = workbench.focused_choice_input(window) else {
+                    return previous.as_ref().map_or_else(Outcome::done, |handler| handler(workbench, args, window, cx));
+                };
+                let choice = workbench.input_view_mut(id).snippet.as_mut().and_then(|snippet| snippet.choice.as_mut()).expect("checked above");
+                let count = choice.options.len() as isize;
+                let target = choice.selected as isize + delta;
+                choice.selected = if wrap { target.rem_euclid(count) } else { target.clamp(0, count - 1) } as usize;
+                cx.notify();
+                Outcome::done()
+            });
+        }
+        let previous = self.commands.get("acceptSelectedSuggestion");
+        self.commands.register("acceptSelectedSuggestion", move |workbench, args, window, cx| {
+            if workbench.focused_choice_input(window).is_none() || !workbench.input_snippet_choice_accept_on_enter(window) {
+                return previous.as_ref().map_or_else(Outcome::done, |handler| handler(workbench, args, window, cx));
+            }
+            workbench.accept_input_snippet_choice(None, window, cx);
+            Outcome::done()
+        });
+        let previous = self.commands.get("hideSuggestWidget");
+        self.commands.register("hideSuggestWidget", move |workbench, args, window, cx| {
+            if let Some(id) = workbench.focused_choice_input(window) {
+                let choice = workbench.input_view_mut(id).snippet.as_mut().and_then(|snippet| snippet.choice.as_mut()).expect("checked above");
+                choice.hidden = true;
+                cx.notify();
+                return Outcome::done();
+            }
+            previous.as_ref().map_or_else(Outcome::done, |handler| handler(workbench, args, window, cx))
+        });
+    }
+
+    /// `acceptSuggestionOnEnter`: the SCM input uses the editor setting, the Debug Console its own.
+    fn input_snippet_choice_accept_on_enter(&self, window: &Window) -> bool {
+        match self.focused_choice_input(window) {
+            Some(InputId::DebugConsole) => self.setting("debug.console.acceptSuggestionOnEnter") == json!("on"),
+            _ => matches!(self.setting("editor.acceptSuggestionOnEnter").as_str(), Some("on" | "smart") | None),
+        }
+    }
+
+    /// Choosing an option replaces the choice range, then `jumpToNextSnippetPlaceholder` moves on.
+    fn accept_input_snippet_choice(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.focused_choice_input(window) else { return };
+        let (option, range) = {
+            let snippet = self.input_snippet(id).expect("checked above");
+            let choice = snippet.choice.as_ref().expect("checked above");
+            let (_, start, end) = snippet.session.active_choice().expect("a choice");
+            let value = &self.input_box(id).expect("checked above").value;
+            (choice.options[index.unwrap_or(choice.selected)].clone(), offset(value, start)..offset(value, end))
+        };
+        self.edit_input_box_then_select(id, None, window, cx, |input| input.replace_too(range, &option));
+        self.move_input_snippet(id, true, window, cx);
+    }
+
+    /// The choice widget's overlay, positioned below the placeholder's chars (`showSimpleSuggestions`).
+    pub(super) fn input_snippet_choice_widget(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let id = self.focused_choice_input(window)?;
+        let snippet = self.input_snippet(id)?;
+        let choice = snippet.choice.as_ref()?;
+        let (_, start, end) = snippet.session.active_choice()?;
+        let value = &self.input_box(id)?.value;
+        let bounds = self.input_bounds_for_range(id, offset(value, start)..offset(value, end))?;
+        const ROW_HEIGHT: f32 = 20.;
+        const WIDTH: f32 = 180.;
+        const MAX_VISIBLE: usize = 12;
+        let viewport = window.viewport_size();
+        let viewport_width = f32::from(viewport.width);
+        let viewport_height = f32::from(viewport.height);
+        let height = choice.options.len().min(MAX_VISIBLE) as f32 * ROW_HEIGHT;
+        let left = bounds.origin.x.min(px((viewport_width - WIDTH).max(0.)));
+        let top = if bounds.bottom() + px(2. + height) > px(viewport_height) && bounds.origin.y >= px(2. + height) {
+            bounds.origin.y - px(2. + height)
+        } else {
+            bounds.bottom() + px(2.)
+        };
+        let rows = choice.options.iter().enumerate().map(|(index, option)| {
+            let selected = index == choice.selected;
+            div()
+                .id(("input-snippet-choice", index))
+                .debug_selector(move || format!("input-snippet-choice-{index}"))
+                .h(px(ROW_HEIGHT))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .cursor_pointer()
+                .text_color(self.color("editorSuggestWidget.foreground"))
+                .when(selected, |row| row.bg(self.color("editorSuggestWidget.selectedBackground")))
+                .child(option.clone())
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
+                    cx.stop_propagation();
+                    workbench.accept_input_snippet_choice(Some(index), window, cx);
+                }))
+        });
+        Some(
+            div()
+                .id("input-snippet-choice-widget")
+                .debug_selector(|| "input-snippet-choice-widget".into())
+                .absolute()
+                .top(top)
+                .left(left)
+                .w(px(WIDTH))
+                .rounded(px(4.))
+                .overflow_hidden()
+                .when_some(self.theme.color("editorSuggestWidget.border"), |widget, border| widget.border_1().border_color(border))
+                .bg(self.color("editorSuggestWidget.background"))
+                .shadow(vec![gpui::BoxShadow { color: self.color("widget.shadow").into(), offset: gpui::point(px(0.), px(2.)), blur_radius: px(8.), spread_radius: px(0.), inset: false }])
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
     /// The focused input when it has its own `SnippetController2`: the snippet commands are its, not the active editor's.
     pub(super) fn focused_snippet_input(&self, window: &Window) -> Option<InputId> {
         self.focused_input(window).and_then(snippet_input).map(|(id, _)| id)
@@ -274,6 +438,14 @@ impl Workbench {
             // commands under it act on the active editor.
             context.insert("textInputFocus".into(), json!(true));
             context.insert("editorHasSelection".into(), json!(self.input_box(id).is_some_and(|input| !input.selected_range().is_empty())));
+        }
+        if let Some(choice) = self.input_snippet(id).and_then(|snippet| snippet.choice.as_ref()) {
+            let accept_on_enter = self.input_snippet_choice_accept_on_enter(window);
+            context.insert("suggestWidgetVisible".into(), json!(true));
+            context.insert("suggestWidgetHasFocusedSuggestion".into(), json!(true));
+            context.insert("suggestionMakesTextEdit".into(), json!(true));
+            context.insert("suggestWidgetMultipleSuggestions".into(), json!(choice.options.len() > 1));
+            context.insert("acceptSuggestionOnEnter".into(), json!(accept_on_enter));
         }
     }
 }

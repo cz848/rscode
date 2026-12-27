@@ -864,6 +864,7 @@ impl Render for Workbench {
             .children(notifications.map(webview_panels::over_webviews))
             .children(accessible_view.map(webview_panels::over_webviews))
             .children(context_menu.map(webview_panels::over_webviews))
+            .children(self.input_snippet_choice_widget(window, cx).map(webview_panels::over_webviews))
             .children(dialog.map(webview_panels::over_webviews))
             .children(action_widget.map(webview_panels::over_webviews))
             // Above the editor's deferred content widgets (priority 1), as the debug hover's eye button's "Click to expand".
@@ -1330,6 +1331,7 @@ impl Workbench {
         workbench.register_debug_commands();
         workbench.register_debug_console_commands();
         workbench.register_repl_suggest_commands();
+        workbench.register_input_snippet_choice_commands();
         workbench.register_breakpoint_widget_commands();
         workbench.register_testing_commands();
         workbench.register_testing_peek_commands();

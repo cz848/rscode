@@ -187,7 +187,7 @@ impl Workbench {
     /// The widget above the input, at the caret, while the input has the focus.
     pub(in crate::workbench) fn repl_suggest_widget(&self, text_left: f32, input_height: f32, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let console = &self.debug_console;
-        let suggest = console.suggest.as_ref().filter(|_| console.input_focus.is_focused(window))?;
+        let suggest = console.suggest.as_ref().filter(|_| console.input_focus.is_focused(window) && self.focused_choice_input(window).is_none())?;
         let left = text_left + console.input_view.x_of_char(&console.input.value, console.input.selection.1);
         let row_height = (12_f32 * 1.4).round();
         let rows = suggest.items.iter().enumerate().skip(suggest.top).take(MAX_VISIBLE).map(|(index, item)| {
