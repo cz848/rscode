@@ -611,6 +611,9 @@ impl Offscreen {
             (page, page.size.height)
         };
         self.send_slide();
+        // Where the view's own (0, 0) lies for the events sent from here on, and for the popups they open.
+        let told_top = self.state.borrow().slide.as_ref().filter(|_| slides).map_or(0., slide::Slide::told_top);
+        let input_origin = page.origin + point(px(0.), px(told_top));
         let (width, height) = (gtk_size(frame.size.width), gtk_size(view_height));
         if resize_to(&mut self.state.borrow_mut().size, (width, height)) {
             pump::nudge_pump();
@@ -618,7 +621,7 @@ impl Offscreen {
             self.window.resize(width, height);
         }
         let device = |pixels: Pixels| DevicePixels((f32::from(pixels) * scale).round() as i32);
-        self.anchor(window, anchor_position(frame.origin, scale));
+        self.anchor(window, anchor_position(input_origin, scale));
         let visible = clip.intersect(&frame);
         // A sliding view's texture holds all of it, so scrolling inside it draws the same pixels elsewhere.
         let held = if slides { frame } else { visible };
@@ -661,7 +664,7 @@ impl Offscreen {
                         });
                     }
                 }
-                view.listen(window, frame.origin, Rc::new(hitboxes));
+                view.listen(window, input_origin, Rc::new(hitboxes));
             },
         )
         .w(clip.size.width)
@@ -786,12 +789,16 @@ impl Offscreen {
         let state = &mut *guard;
         let Some(mut damage) = state.damage.take() else { return };
         let shown = state.shown;
+        // The top of the part of the page GTK's pixels show.
+        let mut part = None;
         if state.slide.is_some() {
-            // GTK's pixels show another part of the page than the texture: all of them go, and to another place.
             let painted = self.read_mark(state.zoom, state.size.map_or(0, |(_, height)| height));
             let slide = state.slide.as_mut().expect("checked above");
-            let Some(moved) = slide.painted(painted) else { return };
-            if moved {
+            let Some((top, all_new)) = slide.painted(painted) else { return };
+            part = Some(top);
+            // Another part than the texture's: all of them go, and to another place. Were they refused below, the frame
+            // asked for here takes the uploads the renderer still holds.
+            if all_new {
                 damage = shown;
                 match state.painted_in {
                     Some(view) => cx.notify(view),
@@ -808,12 +815,18 @@ impl Offscreen {
             return;
         }
         PIXELS.with_borrow_mut(|pixels| {
-            let Some(stride) = self.read(region, pixels) else { return };
+            let Some(stride) = self.read(region, pixels) else {
+                state.damage = Some(region);
+                return;
+            };
             if rebuild {
                 if let Some((texture, _)) = state.texture.take() {
                     window.remove_dynamic_texture(texture);
                 }
                 state.texture = window.create_dynamic_texture(shown.size, pixels, stride).ok().map(|texture| (texture, shown.size));
+                if let Some((slide, top)) = state.slide.as_mut().zip(part).filter(|_| state.texture.is_some()) {
+                    slide.uploaded(top);
+                }
                 // The view painting the texture paints the new one; the rest of the window is as it was.
                 match state.painted_in {
                     Some(view) => cx.notify(view),
@@ -826,6 +839,8 @@ impl Offscreen {
             if window.update_dynamic_texture(texture, at, pixels, stride).is_err() {
                 // The renderer still holds earlier uploads; this region goes again after the next frame.
                 state.damage = Some(region);
+            } else if let Some((slide, top)) = state.slide.as_mut().zip(part) {
+                slide.uploaded(top);
             }
         });
     }

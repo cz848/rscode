@@ -10,7 +10,8 @@
 //! up behind it: the page inside lays out and measures as upstream's does. The scripts run later than the scroll, so a
 //! frame has to say which part it shows: the host page paints the part's top into a mark below the part in the same
 //! rendering update that moves the frames. The texture stays where its own mark says until a frame of the next part
-//! comes, so what it shows always scrolls with the cells.
+//! comes, so what it shows always scrolls with the cells. The pointer goes by the part the page was told last instead: WebKit
+//! runs the script before it takes an event sent after it, whether or not a frame of that part came.
 
 /// The mark's size in the page's pixels: two halves of `MARK_WIDTH`, `MAGIC` and the top as a color.
 pub(super) const MARK_WIDTH: f32 = 8.;
@@ -30,7 +31,7 @@ pub(super) struct Slide {
     page_height: f32,
     /// The top of what is shown of the page, as last given.
     shown_top: f32,
-    /// The part's top: asked for, told the page last with the page's height, and in the pixels GTK painted.
+    /// The part's top: asked for, told the page last with the page's height, and in the pixels the texture holds.
     top: f32,
     told: Option<(f32, f32)>,
     painted: Option<f32>,
@@ -64,17 +65,28 @@ impl Slide {
         self.painted.unwrap_or(0.)
     }
 
-    /// Takes the `mark` of the pixels GTK painted: whether all of them are new to the texture, as those of another part
-    /// are and the first after some without a mark. `None` if they have none, as of a page that is still to run the script, which it is then told again.
-    pub fn painted(&mut self, mark: [u32; 2]) -> Option<bool> {
+    /// Where the part the page was told to show starts in the page: the origin of the pointer events it is sent.
+    pub fn told_top(&self) -> f32 {
+        self.told.map_or(0., |(top, _)| top)
+    }
+
+    /// Reads the `mark` of the pixels GTK painted: the top of their part, and whether all of them are new to the
+    /// texture, as those of another part are and the first after some without a mark. `None` if they have none, as of a
+    /// page that is still to run the script, which it is then told again. The texture has them once `uploaded` says so.
+    pub fn painted(&mut self, mark: [u32; 2]) -> Option<(f32, bool)> {
         let [MAGIC, top] = mark else {
             self.told = None;
             self.missed = true;
             return None;
         };
         let top = top as f32 * STEP;
-        let missed = std::mem::take(&mut self.missed);
-        Some(self.painted.replace(top) != Some(top) || missed)
+        Some((top, self.painted != Some(top) || self.missed))
+    }
+
+    /// The texture took the pixels of the part at `top`. Until then it is drawn where the pixels it still has belong.
+    pub fn uploaded(&mut self, top: f32) {
+        self.painted = Some(top);
+        self.missed = false;
     }
 
     /// The script that has the host page show the part, if it was not told to yet.
@@ -178,17 +190,35 @@ mod tests {
         assert_eq!(slide.script(), None, "told once");
         assert_eq!(slide.painted([u32::MAX; 2]), None);
         assert!(slide.script().is_some(), "a page without the mark is told again");
-        assert_eq!(slide.painted([MAGIC, 0]), Some(true));
-        assert_eq!(slide.painted([MAGIC, 0]), Some(false));
+        assert_eq!(slide.painted([MAGIC, 0]), Some((0., true)));
+        slide.uploaded(0.);
+        assert_eq!(slide.painted([MAGIC, 0]), Some((0., false)));
         assert_eq!(slide.painted([u32::MAX; 2]), None);
-        assert_eq!(slide.painted([MAGIC, 0]), Some(true), "what the pixels without a mark changed is still to be taken");
+        assert_eq!(slide.painted([MAGIC, 0]), Some((0., true)), "what the pixels without a mark changed is still to be taken");
+        slide.uploaded(0.);
         assert!(slide.script().is_some());
         slide.follow(50_000., 1000., 100_000.);
         let script = slide.script().expect("another part");
         assert_eq!(slide.painted_top(), 0.);
         let color = (slide.top / STEP) as u32;
         assert!(script.contains(&format!("'#{color:06x}'")) && script.contains(&format!("'-{}px'", slide.top)), "{script}");
-        assert_eq!(slide.painted([MAGIC, color]), Some(true));
+        assert_eq!(slide.painted([MAGIC, color]), Some((slide.top, true)));
+        assert_eq!(slide.painted_top(), 0., "a refused upload leaves the pixels of the part before");
+        assert_eq!(slide.painted([MAGIC, color]), Some((slide.top, true)), "all of them go again");
+        slide.uploaded(slide.top);
         assert_eq!(slide.painted_top(), slide.top);
+        assert_eq!(slide.painted([MAGIC, color]), Some((slide.top, false)));
+    }
+
+    #[test]
+    fn the_pointer_goes_by_the_part_the_page_was_told_not_the_one_painted() {
+        let mut slide = at(0.);
+        slide.script();
+        slide.painted([MAGIC, 0]);
+        slide.uploaded(0.);
+        slide.follow(50_000., 1000., 100_000.);
+        assert_eq!(slide.told_top(), 0., "a page that was not told yet shows the part before");
+        slide.script();
+        assert_eq!((slide.told_top(), slide.painted_top()), (slide.top, 0.));
     }
 }
