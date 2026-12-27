@@ -694,6 +694,14 @@ impl Workbench {
         } else if on_disk(scheme) {
             let document = self.read_document(scheme, path).map_err(|error| serialized_error(&format!("Unable to read file '{}' ({error})", path.display())))?;
             self.editors.open(document, !pinned);
+        } else if scheme == "untitled" {
+            // mainThreadEditors.ts `$tryShowTextDocument`: `editorService.openEditor` resolves an untitled
+            // resource through `untitledTextEditorService`, creating its model when none exists yet.
+            self.open_document_model(uri, &Value::Null, &Value::Null, false, false, None, cx)
+                .map_err(|error| serialized_error(&format!("Unable to resolve resource {scheme}:{} ({error})", path.display())))?;
+            let index = self.editors.models.iter().position(|model| model.document().matches_tab_resource(scheme, path)).expect("just opened");
+            let preview = !pinned && !self.editors.models[index].is_dirty();
+            self.editors.show_model(index, preview);
         } else {
             return Err(serialized_error(&format!("Unable to resolve resource {scheme}:{}", path.display())));
         }

@@ -574,6 +574,23 @@ fn view_columns_pick_or_add_groups_in_grid_order(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// mainThreadEditors.ts `$tryShowTextDocument` opens an untitled URI in its target column through
+/// `editorService.openEditor`, which creates the untitled model when none exists yet.
+#[gpui::test]
+fn showing_an_untitled_document_in_a_second_column_resolves_it(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("show-untitled-column", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let untitled = json!({ "scheme": "untitled", "path": "Untitled-1.txt" });
+    let shown = workbench.update_in(cx, |workbench, window, cx| workbench.try_show_text_document(&untitled, &json!({ "position": 1 }), window, cx));
+    assert!(shown.is_ok(), "the untitled document opens in the second column: {shown:?}");
+    let (groups, column, name, dirty) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        (workbench.groups_in_grid_order().len(), workbench.groups_in_grid_order().iter().position(|group| *group == workbench.editors.id).unwrap(), editor.document().name(), editor.is_dirty())
+    });
+    assert_eq!((groups, column, name.as_str(), dirty), (2, 1, "Untitled-1.txt", true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn workbench_open_reads_a_provider_resource_through_the_host(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
