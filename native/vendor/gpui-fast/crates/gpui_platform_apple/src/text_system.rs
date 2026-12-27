@@ -44,7 +44,7 @@ use gpui::{
     SharedString, Size, TextRenderingMode, point, px, size, swap_rgba_pa_to_bgra,
 };
 use gpui_util::collections::{FxHashMap, FxHashSet};
-use objc2_core_text::{CTParagraphStyle, CTParagraphStyleSetting, CTParagraphStyleSpecifier};
+use objc2_core_text::{CTParagraphStyle, CTParagraphStyleSetting, CTParagraphStyleSpecifier, CTWritingDirection};
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use pathfinder_geometry::{
     rect::{RectF, RectI},
@@ -739,6 +739,10 @@ impl AppleTextSystemState {
                     let interval = 4.0 * space.get_typographic_bounds().width;
                     let tab_stops = CFArray::<CFType>::from_CFTypes(&[]);
                     let tab_stops = tab_stops.as_concrete_TypeRef();
+                    // Every line keeps CSS's initial `direction: ltr` base direction, whatever its first strong
+                    // character, as VS Code's editor and workbench text do. RTL runs inside the line still reorder.
+                    // Core Text defaults to natural direction, which puts `//` at the right end of `// سمك`.
+                    let direction = CTWritingDirection::LeftToRight;
                     let settings = [
                         CTParagraphStyleSetting {
                             spec: CTParagraphStyleSpecifier::TabStops,
@@ -749,6 +753,11 @@ impl AppleTextSystemState {
                             spec: CTParagraphStyleSpecifier::DefaultTabInterval,
                             valueSize: std::mem::size_of_val(&interval),
                             value: NonNull::from(&interval).cast(),
+                        },
+                        CTParagraphStyleSetting {
+                            spec: CTParagraphStyleSpecifier::BaseWritingDirection,
+                            valueSize: std::mem::size_of_val(&direction),
+                            value: NonNull::from(&direction).cast(),
                         },
                     ];
                     let paragraph_style =

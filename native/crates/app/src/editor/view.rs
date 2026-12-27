@@ -551,4 +551,30 @@ mod tests {
         // "Show more (100 chars)": 21 chars and 10px of padding and border.
         assert_eq!(editor.scroll.left, (720. + 21. * 7.2 + 10_f32).round() + 15. - (400. - 14.));
     }
+
+    /// CSS's initial `direction: ltr` gives every editor line a left-to-right base direction, whatever its first
+    /// strong character, while RTL runs inside a line still reorder. `// سمك` keeps `//` at the left.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rtl_lines_keep_a_left_to_right_base_direction() {
+        use gpui::{Font, FontRun, PlatformTextSystem, px};
+
+        let platform = gpui_platform::current_text_system();
+        let font_id = platform.font_id(&Font { family: ".SystemUIFont".into(), ..Default::default() }).unwrap();
+        for (text, visual_order) in [
+            ("abc", vec![0, 1, 2]),
+            ("שלום", vec![3, 2, 1, 0]),
+            ("ab שלום cd", vec![0, 1, 2, 6, 5, 4, 3, 7, 8, 9]),
+            ("// سمك", vec![0, 1, 2, 5, 4, 3]),
+            ("سمك abc", vec![2, 1, 0, 3, 4, 5, 6]),
+            ("aאבb", vec![0, 2, 1, 3]),
+        ] {
+            let layout = platform.layout_line(text, px(16.), &[FontRun { font_id, len: text.len() }]);
+            let glyphs = layout.runs.iter().flat_map(|run| &run.glyphs);
+            let char_starts = text.char_indices().map(|(ix, _)| ix).collect::<Vec<_>>();
+            let mut visual_indices = glyphs.map(|glyph| char_starts.binary_search(&glyph.index).unwrap()).collect::<Vec<_>>();
+            visual_indices.dedup();
+            assert_eq!(visual_indices, visual_order, "{text:?}");
+        }
+    }
 }
