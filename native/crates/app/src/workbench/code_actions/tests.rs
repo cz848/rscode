@@ -10,6 +10,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::*;
 use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
+use crate::menus::MenuAction;
 use crate::theme::load_theme;
 
 fn item(action: Value) -> CodeActionItem {
@@ -529,4 +530,41 @@ fn validate_range_keeps_lines_and_columns_inside_the_model() {
     let selection = json!({ "selectionStartLineNumber": 7, "selectionStartColumn": 1, "positionLineNumber": 7, "positionColumn": 1, "startLineNumber": 7, "startColumn": 1, "endLineNumber": 7, "endColumn": 1 });
     let end = json!({ "selectionStartLineNumber": 2, "selectionStartColumn": 3, "positionLineNumber": 2, "positionColumn": 3, "startLineNumber": 2, "startColumn": 3, "endLineNumber": 2, "endColumn": 3 });
     assert_eq!(validate_range(&lines, &selection), end);
+}
+
+/// markersView.ts `getMenuActions`: a marker's quick fixes lead the Problems panel's context menu, before a separator
+/// and the Copy items.
+#[gpui::test]
+fn a_problems_marker_context_menu_lists_its_quick_fixes_before_copy(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, _) = crate::workbench::goto_symbol::tests::open(cx, "problems-context-fixes", "one\ntwo\n");
+    workbench.update(cx, |workbench, _| {
+        workbench.language_features.register(REGISTER, vec![json!(7), json!("*"), json!({}), json!("test"), json!("test.ext"), json!(false)]);
+    });
+    workbench.update(cx, |workbench, cx| {
+        let resource = workbench.editors.active().unwrap().document().uri_string();
+        let marker = json!({ "severity": 8, "message": "bad", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+        workbench.diagnostics.service.change_one("test", &resource, &[marker], false);
+        cx.notify();
+    });
+    crate::workbench::goto_symbol::tests::run(&workbench, cx, "workbench.actions.view.problems");
+    let marker = workbench.read_with(cx, |workbench, _| workbench.diagnostics.service.read(crate::markers::ReadOptions::default())[0].clone());
+    workbench.update_in(cx, |workbench, _, cx| workbench.problems_marker_hovered(&marker, cx));
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    answer(&receiver, json!([edit_action("Fix", "f")]), cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.problems_quick_fix_icon(&marker), Some("lightbulb")));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let bounds = cx.debug_bounds("problems-marker-0").expect("the marker row is drawn");
+    cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    let titles = workbench.read_with(cx, |workbench, _| {
+        workbench.context_menu.as_ref().map(|menu| {
+            menu.levels[0].actions.iter().map(|action| match action {
+                MenuAction::Command { title, .. } => title.clone(),
+                _ => "---".into(),
+            }).collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(titles, Some(vec!["Fix".into(), "---".into(), "Copy".into(), "Copy Message".into()]));
 }

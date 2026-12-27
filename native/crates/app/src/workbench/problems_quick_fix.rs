@@ -119,7 +119,18 @@ impl Workbench {
     /// `QuickFixActionViewItem.showQuickFixes`: `marker`'s fixes' titles in a context menu 10px right of and 4px below
     /// the light bulb's top left corner.
     pub(super) fn show_problems_quick_fixes(&mut self, marker: &Arc<Marker>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(set) = self.problems_quick_fix_set(marker) else { return };
+        let actions = self.problems_quick_fix_menu_actions(marker);
+        if actions.is_empty() {
+            return;
+        }
+        let anchor = Bounds { origin: gpui::point(anchor.origin.x + gpui::px(10.), anchor.origin.y + anchor.size.height + gpui::px(4.)), size: gpui::Size::default() };
+        let context = self.key_context(window);
+        self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+    }
+
+    /// `markersView.ts` `getMenuActions`: the marker's quick fixes lead the Problems panel context menu.
+    pub(super) fn problems_quick_fix_menu_actions(&mut self, marker: &Arc<Marker>) -> Vec<MenuAction> {
+        let Some(set) = self.problems_quick_fix_set(marker) else { return Vec::new() };
         while self.problems_quick_fixes.commands < set.valid.len() {
             let index = self.problems_quick_fixes.commands;
             self.commands.register(format!("problems.quickFix.{index}"), move |workbench, _, window, cx| {
@@ -128,11 +139,8 @@ impl Workbench {
             });
             self.problems_quick_fixes.commands += 1;
         }
-        let actions = set.valid.iter().enumerate().map(|(index, item)| MenuAction::Command { id: format!("problems.quickFix.{index}"), title: item.action["title"].as_str().unwrap_or_default().to_owned(), enabled: true, checked: false, alt: None }).collect();
         self.problems_quick_fixes.menu = Some(marker.clone());
-        let anchor = Bounds { origin: gpui::point(anchor.origin.x + gpui::px(10.), anchor.origin.y + anchor.size.height + gpui::px(4.)), size: gpui::Size::default() };
-        let context = self.key_context(window);
-        self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+        set.valid.iter().enumerate().map(|(index, item)| MenuAction::Command { id: format!("problems.quickFix.{index}"), title: item.action["title"].as_str().unwrap_or_default().to_owned(), enabled: true, checked: false, alt: None }).collect()
     }
 
     /// `toActions`' run: open the file at the marker, then apply the fix.

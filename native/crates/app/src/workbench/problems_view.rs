@@ -574,17 +574,22 @@ impl Workbench {
 
     /// markersView.ts `onContextMenu` shows `MenuId.ProblemsPanelContext`: the right-clicked row only takes the focus, the
     /// selection stays (listWidget.ts `MouseController.onContextMenu` `setFocus`), then the menu's rows whose `when` holds for it. markersView.ts
-    /// `getMenuActions` puts the marker's quick fixes before them; the port shows them from the light bulb only.
+    /// `getMenuActions` puts the marker's quick fixes and a separator before them.
     fn show_problems_context_menu(&mut self, row: &Row, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         window.focus(&self.problems_focus, cx);
-        if let Some(marker) = self.problems_row_marker(row) {
-            self.show_problems_light_bulb(&marker, cx);
+        let marker = self.problems_row_marker(row);
+        if let Some(marker) = &marker {
+            self.show_problems_light_bulb(marker, cx);
         }
         self.problems.selected = Some(row.clone());
         cx.notify();
         let context = self.key_context(window);
-        let actions = menu_group_actions(&self.menus, MenuId::ProblemsPanelContext, &context, |_| true);
+        let mut actions = marker.as_ref().map(|marker| self.problems_quick_fix_menu_actions(marker)).unwrap_or_default();
+        if !actions.is_empty() {
+            actions.push(MenuAction::Separator);
+        }
+        actions.extend(menu_group_actions(&self.menus, MenuId::ProblemsPanelContext, &context, |_| true));
         self.show_context_menu_actions(actions, &context, Bounds::new(position, Default::default()), Vec::new(), window, cx);
         // The items copy what was right-clicked: a diagnostics update while the menu is open moves the rows' indices.
         let markers: Rc<[Arc<Marker>]> = self.selected_problem_markers().into();
