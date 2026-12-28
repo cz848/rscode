@@ -51,7 +51,7 @@ A notebook has no diff editor: upstream's `contrib/notebook/browser/diff` is not
 Outputs and markdown previews are HTML, so they draw in one webview per notebook editor that spans the list's content, as upstream's backLayerWebView.ts. GPUI draws the cell editors, toolbars and focus bars.
 
 - Only the active notebook editor has a webview. `update_notebook_views` drops the others' each render and makes it again on return, so everything the webview shows must be rebuildable from the model.
-- The webview is a native view over GPUI. It hides while a quick input, a context menu or the keybindings editor is open, and the find widget gets a hole in its clip. A GPUI element that must show over outputs needs one of the two.
+- The webview is a native view over GPUI. `webview_covered` hides its clip for the keybindings editor everywhere, and for a quick input, a dialog or a context menu where `!webview::DRAWN_BY_GPUI` (macOS and Windows). The find widget gets a hole in its clip. A GPUI element that must show over outputs needs one of the two.
 - List content coordinates are the webview's document coordinates. A cell's height depends on heights the webview measures and posts back, so a layout is final only after the webview answered.
 - On Linux the view is at most about two screens tall and shows a part of that document (`app/src/webview/linux/slide.rs`): the texture is drawn where the mark in its own pixels says, never where the scroll last asked for.
 - Keystrokes the webview forwards are dispatched deferred (`handle_notebook_webview_event`): dispatching inside the handler updates the workbench while it is being updated.
