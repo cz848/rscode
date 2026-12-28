@@ -172,3 +172,64 @@ fn the_window_title_has_no_nul_and_fits_a_wayland_request(cx: &mut TestAppContex
     assert_eq!(title(cx).len(), 4000);
     std::fs::remove_file(&file).unwrap();
 }
+
+/// windowTitle.ts `getWindowTitle`: `${focusedView}` names the focused view (or "Text Editor" while the editor's
+/// text is focused), `${activeEditorState}` is the file's decoration tooltip, and `registerWindowTitleVariable`
+/// plus SCM's registered variables resolve from the context keys (rscode window title [3 S] gap).
+#[gpui::test]
+fn the_window_title_supplies_focused_view_editor_state_and_registered_variables(cx: &mut TestAppContext) {
+    let file = std::env::temp_dir().join(format!("code-gpui-window-title-vars-{}.txt", std::process::id()));
+    std::fs::write(&file, "a").unwrap();
+    let (workbench, cx) = workbench(&file, cx);
+    let variable = |workbench: &Workbench, name: &str| workbench.window_title_variable(name);
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        // Text editor focus: no view has focus, so `${focusedView}` falls back to "Text Editor".
+        let focus = workbench.editor_focus.clone();
+        window.focus(&focus, cx);
+        workbench.refresh_title_focused_view(window);
+        assert_eq!(variable(workbench, "focusedView").as_deref(), Some("Text Editor"));
+
+        // A focused view names that view (the Changes view's title).
+        workbench.scm.input_focus.focus(window, cx);
+        workbench.refresh_title_focused_view(window);
+        let expected = workbench.movable_view("workbench.scm").map(|view| view.name.to_string());
+        assert!(expected.is_some());
+        assert_eq!(variable(workbench, "focusedView"), expected);
+    });
+
+    // `${activeEditorState}`: the decoration provider's tooltip for the active file.
+    let requests = workbench.read_with(cx, |workbench, _| {
+        workbench.decorations.borrow_mut().register(7);
+        assert_eq!(variable(workbench, "activeEditorState"), None, "the provider has not answered yet");
+        workbench.decorations.borrow_mut().take_requests()
+    });
+    assert_eq!(requests.len(), 1);
+    workbench.update(cx, |workbench, _| {
+        let mut decorations = workbench.decorations.borrow_mut();
+        for (handle, batch) in &requests {
+            let entries: serde_json::Map<String, serde_json::Value> = batch.iter().map(|(id, _)| (id.to_string(), json!([false, "Modified", "M", null]))).collect();
+            decorations.answered(*handle, batch, &serde_json::Value::Object(entries));
+        }
+        drop(decorations);
+        assert_eq!(workbench.window_title_variable("activeEditorState").as_deref(), Some("Modified"));
+    });
+
+    // SCM's `activeRepositoryName` / `activeRepositoryBranchName`, plus `registerWindowTitleVariable`.
+    workbench.update_in(cx, |workbench, window, cx| {
+        let root = file.parent().unwrap();
+        let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
+        let args = [json!(0), serde_json::Value::Null, json!("git"), json!("MyRepo"), json!({ "scheme": "file", "path": root }), serde_json::Value::Null, input];
+        drop(workbench.handle_scm_request("$registerSourceControl", &args, window, cx));
+        drop(workbench.handle_scm_request("$onDidChangeHistoryProviderCurrentHistoryItemRefs", &[json!(0), json!({ "id": "refs/heads/main", "name": "main", "revision": "abc" }), serde_json::Value::Null, serde_json::Value::Null], window, cx));
+        drop(workbench.execute_command("registerWindowTitleVariable", vec![json!("branch"), json!("scmActiveRepositoryBranchName")], window, cx));
+        workbench.key_context(window);
+        assert_eq!(variable(workbench, "activeRepositoryName").as_deref(), Some("MyRepo"), "{}", file.display());
+        assert_eq!(variable(workbench, "activeRepositoryBranchName").as_deref(), Some("main"));
+        assert_eq!(variable(workbench, "branch").as_deref(), Some("main"));
+        assert_eq!(variable(workbench, "folderLocation"), None);
+        assert_eq!(variable(workbench, "remoteName"), None);
+    });
+    std::fs::remove_file(&file).unwrap();
+}
+

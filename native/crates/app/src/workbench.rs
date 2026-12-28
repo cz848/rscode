@@ -652,6 +652,12 @@ pub struct Workbench {
     /// `movable_views` as last built, cleared by `register_panel_view` and `set_tree_views`. `RefCell` as
     /// `moved_view_panes`: reads happen from `&self`.
     movable_views_cache: std::cell::RefCell<Option<Rc<[view_locations::MovableView]>>>,
+    /// `registerWindowTitleVariable` and built-in contributions: title variable name to context key.
+    title_variables: std::cell::RefCell<Vec<(String, String)>>,
+    /// The last `key_context`, for resolving title variables against context keys (updated before the title draws).
+    title_context: std::cell::RefCell<crate::contextkey::KeyContext>,
+    /// The focused view's name for `${focusedView}` (updated before the title draws).
+    title_focused_view: std::cell::RefCell<Option<String>>,
     /// StorageScope.APPLICATION: the default profile's storage, the same as `profile_storage` in that profile.
     application_storage: Arc<Mutex<Storage>>,
     /// StorageScope.WORKSPACE of the opened folder, shared with the extension host's MainThreadStorage.
@@ -1166,8 +1172,15 @@ impl Workbench {
             multi_diff_layout_logs: Vec::new(),
             multi_diff_sash: Default::default(),
             diff_sash: Default::default(),
+            title_variables: std::cell::RefCell::new(vec![
+                ("activeRepositoryName".to_owned(), "scmActiveRepositoryName".to_owned()),
+                ("activeRepositoryBranchName".to_owned(), "scmActiveRepositoryBranchName".to_owned()),
+            ]),
+            title_context: Default::default(),
+            title_focused_view: Default::default(),
         };
         crate::main_thread_commands::register_commands_documentation(&mut workbench);
+        workbench.register_title_variables();
         workbench.editors.disposed.settings = Some(workbench.settings.clone());
         workbench.register_workbench_actions();
         workbench.register_notebook_commands();
@@ -1638,6 +1651,7 @@ impl Workbench {
     }
 
     fn title_bar(&self, viewport_width: f32, window: &Window, editor_window: Option<auxiliary_windows::EditorWindowTitle>, cx: &mut Context<Self>) -> Div {
+        self.refresh_title_focused_view(window);
         let active = window.is_window_active();
         let auxiliary = editor_window.is_some();
         let compact = editor_window.is_some_and(|state| state.compact);

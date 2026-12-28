@@ -925,6 +925,8 @@ impl Workbench {
         self.task_context(&mut context);
         self.timeline_context(window, &mut context);
         self.accessibility_context(&mut context);
+        self.refresh_title_focused_view(window);
+        *self.title_context.borrow_mut() = context.clone();
         context
     }
 

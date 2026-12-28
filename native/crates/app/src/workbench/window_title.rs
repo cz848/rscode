@@ -6,8 +6,11 @@ use std::path::PathBuf;
 use config::configuration::Overrides;
 use config::registry::{DEFAULT_WINDOW_TITLE, DEFAULT_WINDOW_TITLE_SEPARATOR};
 use config::workspace::{WorkspaceFolder, is_untitled_workspace};
+use gpui::Window;
+use serde_json::Value;
 
 use super::Workbench;
+use crate::commands::Outcome;
 use crate::quick_input::path_label;
 
 /// windowTitle.ts `TITLE_DIRTY`.
@@ -98,8 +101,33 @@ impl Workbench {
         })
     }
 
-    /// A variable of `getWindowTitle` the port can supply. `folderLocation`, `remoteName`, `focusedView`,
-    /// `activeEditorState` and the variables views register stay empty.
+    /// titlebarPart.ts `registerAPICommands` (`registerWindowTitleVariable`): an extension maps a title variable to
+    /// a context key. SCM registers `activeRepositoryName` and `activeRepositoryBranchName` in activity.ts.
+    pub(super) fn register_title_variables(&mut self) {
+        self.commands.register("registerWindowTitleVariable", |workbench, args, _, _| {
+            let Some((name, context_key)) = args.first().and_then(Value::as_str).zip(args.get(1).and_then(Value::as_str)) else {
+                return Outcome::error("registerWindowTitleVariable requires a name and a context key");
+            };
+            let mut variables = workbench.title_variables.borrow_mut();
+            if let Some(entry) = variables.iter_mut().find(|(existing, _)| existing == name) {
+                entry.1 = context_key.to_owned();
+            } else {
+                variables.push((name.to_owned(), context_key.to_owned()));
+            }
+            Outcome::done()
+        });
+    }
+
+    /// Refresh the focused view's name before the title draws.
+    pub(super) fn refresh_title_focused_view(&self, window: &Window) {
+        let focused = self.focused_movable_view(window).and_then(|id| self.movable_view(id)).map(|view| view.name.to_string()).or_else(|| {
+            self.editor_focus.is_focused(window).then(|| crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editor.contribution#textEditor"), "Text Editor").into_owned())
+        });
+        *self.title_focused_view.borrow_mut() = focused;
+    }
+
+    /// A variable of `getWindowTitle`: `folderLocation` and `remoteName` stay empty (no alternate folder locations
+    /// or remote authority in this port); all other variables are supplied below.
     pub(super) fn window_title_variable(&self, name: &str) -> Option<String> {
         let workspace = self.workspace();
         let editor = self.title_editor();
@@ -132,7 +160,16 @@ impl Workbench {
             "dirty" => editor.filter(|editor| self.editor_shows_dirty(editor)).map(|_| TITLE_DIRTY.to_owned())?,
             "appName" => crate::product::name_long().to_string(),
             "profileName" => self.user_data_profiles.state.as_ref().filter(|state| !state.current.is_default)?.current.name.clone(),
-            _ => return None,
+            "focusedView" => self.title_focused_view.borrow().clone()?,
+            // decorationsService.ts `getDecoration(editorResource, false)?.tooltip`: the Git status or Problems
+            // description of the active editor's file.
+            "activeEditorState" => self.title_file().and_then(|file| self.file_decoration(&file, false))?.tooltip?,
+            _ => {
+                let variables = self.title_variables.borrow();
+                let (_, context_key) = variables.iter().find(|(existing, _)| existing == name)?;
+                let context = self.title_context.borrow();
+                context.get(context_key)?.as_str()?.to_owned()
+            }
         })
     }
 

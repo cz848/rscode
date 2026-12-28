@@ -957,7 +957,13 @@ impl Workbench {
     /// The key context while the view has focus: the repository and the input's state.
     pub(in crate::workbench) fn scm_key_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         self.scm_active_resource_context(context);
-        let Some(provider) = self.active_scm_provider() else { return };
+        let active = self.active_scm_provider();
+        // SCMActiveRepositoryController (activity.ts): `${activeRepositoryName}` / `${activeRepositoryBranchName}` in `window.title`.
+        context.insert("scmActiveRepositoryName".into(), json!(active.map(|provider| provider.label.as_str()).unwrap_or_default()));
+        context.insert("scmActiveRepositoryBranchName".into(), json!(
+            active.and_then(|provider| provider.history_item_ref.as_ref()).and_then(crate::scm_history::HistoryItemRef::from_dto).map(|reference| reference.name).unwrap_or_default()
+        ));
+        let Some(provider) = active else { return };
         context.insert("scm.providerCount".into(), json!(self.scm.model.providers.len()));
         if self.scm.input_focus.is_focused(window) {
             context.insert("scmRepository".into(), json!(true));
