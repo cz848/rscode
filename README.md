@@ -58,7 +58,7 @@ The [ledger](port/ledger.md) tracks 442 parts and 243 milestone tasks. 1 work it
 
 Each part counts once, even when several issues describe its gaps.
 
-- `workbench/contrib/webview` · 9 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366)
+- `workbench/contrib/webview` · 8 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366)
 - `extension/typescript-language-features` · 5 gaps · [#422](https://github.com/rokartur/rscode/issues/422)
 - `workbench/parts/titlebar` · 3 gaps · [#282](https://github.com/rokartur/rscode/issues/282), [#564](https://github.com/rokartur/rscode/issues/564)
 - `workbench/contrib/terminal` · 2 gaps · [#897](https://github.com/rokartur/rscode/issues/897)
