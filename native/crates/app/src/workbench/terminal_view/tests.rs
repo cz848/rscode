@@ -1307,16 +1307,13 @@ fn a_program_gets_the_kitty_keyboard_protocol_it_asked_for(cx: &mut gpui::TestAp
     assert_eq!(press("x", cx), "x", "text goes on as text");
     // rscode#1887: a dead key with an ASCII key fallback and no key_char must not send "[" before the composed char.
     received.borrow_mut().clear();
-    cx.simulate_event(gpui::KeyDownEvent {
+    cx.update(|window, cx| window.dispatch_event(gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
         keystroke: gpui::Keystroke { modifiers: gpui::Modifiers::none(), key: "[".into(), key_char: None },
         is_held: false,
         prefer_character_input: false,
-    });
-    cx.simulate_event(gpui::KeyDownEvent {
-        keystroke: gpui::Keystroke { modifiers: gpui::Modifiers::none(), key: "aacute".into(), key_char: Some("á".into()) },
-        is_held: false,
-        prefer_character_input: false,
-    });
+    }), cx));
+    cx.run_until_parked();
+    cx.simulate_input("á");
     assert_eq!(received.borrow().as_str(), "á", "dead key sends nothing and composed char reaches the terminal");
     // Ctrl+Shift+- on Linux and Windows, where GPUI's keystroke has no Shift.
     cx.simulate_modifiers_change(gpui::Modifiers { control: true, shift: true, ..Default::default() });
