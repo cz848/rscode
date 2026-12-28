@@ -1632,6 +1632,19 @@ fn keybinding_repeat_focuses_and_moves_real_editor_groups(cx: &mut TestAppContex
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// multiEditorTabsControl.ts binds `handleClickOrTouch` to MOUSE_DOWN: a tab switches its editor as soon as the
+/// pointer goes down, before the button is released (rscode#601).
+#[gpui::test]
+fn a_tab_activates_on_mouse_down(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent};
+    let (dir, workbench, cx) = workbench_with("tab-activate-on-down", &["a.txt", "b.txt"], cx);
+    let first = cx.debug_bounds("tab-name-0").expect("the first tab").center();
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().name(), "b.txt"));
+    cx.simulate_event(MouseDownEvent { position: first, modifiers: Modifiers::none(), button: MouseButton::Left, click_count: 1, first_mouse: false });
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().name(), "a.txt"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// multiEditorTabsControl.ts handles a tab's events for the editor it drew: a tab of an earlier frame whose neighbor
 /// closed since acts on its own editor, and one closed since does nothing (rscode#867, rscode#905).
 #[gpui::test]

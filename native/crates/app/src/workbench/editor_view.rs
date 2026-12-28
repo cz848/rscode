@@ -885,19 +885,28 @@ impl Workbench {
             .children(lock)
             .children(badge)
             .map(|tab| self.tab_drag_and_drop(tab, self.editors.id, bar, index, cx))
+            // multiEditorTabsControl.ts: open the tab on mouse down, not on release, so the editor switches as soon
+            // as the pointer goes down; macOS ctrl+left click opens the context menu instead (rscode#601).
+            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _window, cx| {
+                if cfg!(target_os = "macos") && event.modifiers.control {
+                    return;
+                }
+                let Some(index) = workbench.tab_index(model_id) else { return };
+                workbench.editors.activate(index);
+                workbench.editors_changed(cx);
+            }))
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                 // Enter or Space on the focused tab opens its editor with the focus.
                 if event.is_keyboard() {
                     return workbench.focus_group(workbench.editors.id, window, cx);
                 }
-                let Some(index) = workbench.tab_index(model_id) else { return };
-                workbench.editors.activate(index);
                 if event.click_count() == 2 {
                     // multiEditorTabsControl.ts: the tab stops its double click, which the tabs container takes for a new editor.
                     cx.stop_propagation();
+                    let Some(index) = workbench.tab_index(model_id) else { return };
                     workbench.editors.pin(index);
+                    workbench.editors_changed(cx);
                 }
-                workbench.editors_changed(cx);
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
