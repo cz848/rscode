@@ -1533,7 +1533,7 @@ mod tests {
         assert!(!hidden);
         // A submenu that reaches over the webview hides it.
         workbench.update(cx, |workbench, _| {
-            let submenu = super::super::context_menu::MenuLevel { actions: vec![command()], origin: placed.origin, width: 162., focused: None, parent: Some(0) };
+            let submenu = super::super::context_menu::MenuLevel { actions: vec![command()], origin: placed.origin, width: 162., focused: None, parent: Some(0), scroll: Default::default() };
             workbench.context_menu.as_mut().expect("the menu is open").levels.push(submenu);
         });
         assert_eq!(covered(cx), !webview::DRAWN_BY_GPUI);
