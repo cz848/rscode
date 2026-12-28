@@ -213,28 +213,78 @@ fn a_disabled_or_nonpositive_editor_limit_leaves_tabs_open(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn the_editor_limit_protects_scratchpads_and_running_terminals(cx: &mut TestAppContext) {
+fn the_editor_limit_closes_idle_terminals(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = limited_workbench("limit-scratchpad", 2, cx);
-    workbench.update_in(cx, |workbench, window, cx| {
+    let terminal = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
         let uri = json!({ "scheme": "untitled", "path": "/Interactive-1.interactive" });
         let key = crate::notebook::uri_string(&uri);
         workbench.host.notebooks.held.push(key.clone());
         workbench.add_notebook(uri, crate::workbench::interactive::VIEW_TYPE, &json!({ "cells": [] }), false, cx);
         workbench.show_notebook(&key, &json!({}), window, cx).unwrap();
+        let scratchpad = workbench.editors.active().unwrap().model_id;
         let config = json!({ "name": "Ext", "isExtensionCustomPtyTerminal": true, "location": { "viewColumn": -1 } });
         let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$createTerminal".into(), args: vec![json!("ext-1"), config] };
         drop(workbench.handle_terminal_request(request, window, cx));
-        let protected = workbench.editors.editors.iter().map(|tab| tab.model_id).collect::<Vec<_>>();
-        assert_eq!(protected.len(), 2);
+        let terminal = workbench.active_terminal_editor().unwrap();
         for file in ["a.txt", "b.txt"] {
             let path = dir.join(file);
             std::fs::write(&path, "text").unwrap();
             workbench.open_file(path, true, window, cx);
         }
-        assert_eq!(workbench.editors.editors.len(), 3, "both protected tabs count but the newly opened editor stays");
-        assert!(protected.iter().all(|id| workbench.editors.editors.iter().any(|tab| tab.model_id == *id)));
+        assert_eq!(workbench.editors.editors.len(), 2, "the scratchpad counts but the idle terminal and oldest file close");
+        assert!(workbench.editors.editors.iter().any(|tab| tab.model_id == scratchpad));
         assert_eq!(workbench.editors.active().unwrap().document().name(), "b.txt");
+        terminal
     });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.instance(terminal).is_none()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// terminalEditorInput.ts `showConfirm` / `confirm`: the editor limit asks before killing a terminal whose shell
+/// has child processes, and cancels the close when the dialog is refused.
+#[gpui::test]
+fn the_editor_limit_confirms_kill(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = limited_workbench("limit-terminal-confirm", 2, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.skip_dialogs = false;
+        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
+        let id = workbench.active_terminal_editor().unwrap();
+        workbench.terminal_view.instance_mut(id).unwrap().send_text("sleep 30 & echo started\n", false);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if workbench.read_with(cx, |workbench, _| workbench.terminal_view.editor_instances.iter().any(|id| workbench.terminal_view.instance(*id).is_some_and(|instance| instance.has_child_processes()))) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the shell started the background job");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    for file in ["a.txt", "b.txt"] {
+        let path = dir.join(file);
+        std::fs::write(&path, "text").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path, true, window, cx));
+        cx.run_until_parked();
+    }
+    let messages = workbench.read_with(cx, |workbench, _| workbench.dialogs.iter().map(|shown| shown.dialog.message.clone()).collect::<Vec<_>>());
+    assert_eq!(messages, ["Do you want to terminate running processes?"]);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), 3, "nothing closes before the dialog is answered");
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), 3, "Cancel keeps the terminal open");
+    let path = dir.join("c.txt");
+    std::fs::write(&path, "text").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path, true, window, cx));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), 4);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.iter().map(|shown| shown.dialog.message.clone()).collect::<Vec<_>>()), ["Do you want to terminate running processes?"]);
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), 2, "Terminate closes the oldest terminal and file");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.editor_instances.is_empty()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

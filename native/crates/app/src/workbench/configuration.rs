@@ -344,7 +344,7 @@ impl Workbench {
         if ["http.proxy", "http.noProxy", "http.proxyAuthorization"].iter().any(|key| affects(change, key)) {
             self.apply_proxy_settings();
         }
-        if affects(change, "workbench.editor.limit") && self.ensure_editor_limit(None) {
+        if affects(change, "workbench.editor.limit") && self.ensure_editor_limit(None, cx) {
             self.editors_changed(cx);
         }
         self.settings_editor_configuration_changed(cx);

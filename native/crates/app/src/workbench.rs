@@ -1519,7 +1519,7 @@ impl Workbench {
         }
         self.editors.record_active_tab();
         if let Some(opened) = self.editors.opened_editor.take() {
-            self.ensure_editor_limit(Some(opened));
+            self.ensure_editor_limit(Some(opened), cx);
         }
         self.editors.columns = if self.editors.has_several_groups() { self.groups_in_grid_order() } else { Vec::new() };
         for closed in std::mem::take(&mut self.editors.closed) {

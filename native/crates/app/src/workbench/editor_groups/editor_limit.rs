@@ -3,12 +3,15 @@
 
 use std::cmp::Reverse;
 
+use gpui::{Context, PromptLevel};
+
 use super::Workbench;
-use super::super::terminal_editor::TERMINAL_EDITOR_SCHEME;
+use super::super::terminal_editor::terminal_editor_id;
+use crate::dialog::{InTests, show_message_box};
 use crate::editor::OpenEditor;
 
 impl Workbench {
-    pub(in crate::workbench) fn ensure_editor_limit(&mut self, opened: Option<(u32, u32)>) -> bool {
+    pub(in crate::workbench) fn ensure_editor_limit(&mut self, opened: Option<(u32, u32)>, cx: &mut Context<Self>) -> bool {
         if self.setting("workbench.editor.limit.enabled") != true {
             return false;
         }
@@ -17,18 +20,18 @@ impl Workbench {
         let exclude = opened.map(|(_, tab)| tab).or_else(|| self.editors.group_active_tab(self.editor_group_id()).map(|tab| tab.model_id));
         let groups: Vec<_> = self.groups_including_modal().collect();
         if self.setting("workbench.editor.limit.perEditorGroup") != true {
-            return self.trim_editors(&groups, limit as usize, exclude_dirty, exclude);
+            return self.trim_editors(&groups, limit as usize, exclude_dirty, exclude, cx);
         }
         let mut closed = false;
         for group in groups {
             if opened.is_none_or(|(target, _)| target == group) {
-                closed |= self.trim_editors(&[group], limit as usize, exclude_dirty, exclude);
+                closed |= self.trim_editors(&[group], limit as usize, exclude_dirty, exclude, cx);
             }
         }
         closed
     }
 
-    fn trim_editors(&mut self, groups: &[u32], limit: usize, exclude_dirty: bool, exclude: Option<u32>) -> bool {
+    fn trim_editors(&mut self, groups: &[u32], limit: usize, exclude_dirty: bool, exclude: Option<u32>, cx: &mut Context<Self>) -> bool {
         let mut count = groups.iter().map(|group| self.editors.group_tabs(*group).0.len()).sum::<usize>();
         if count <= limit {
             return false;
@@ -43,8 +46,7 @@ impl Workbench {
                     }
                     continue;
                 }
-                // shortcut: keep terminals until terminalEditorInput.ts `showConfirm` can ask before killing a process.
-                if !tab.sticky && Some(tab.model_id) != exclude && tab.document().scheme != TERMINAL_EDITOR_SCHEME {
+                if !tab.sticky && Some(tab.model_id) != exclude {
                     closable.push((tab.last_active, group, index));
                 }
             }
@@ -54,20 +56,84 @@ impl Workbench {
         }
         closable.sort_unstable();
         closable.truncate(count - limit);
-        // shortcut: send_tabs sends the final model on group changes, not each intermediate close event.
-        // Close the chosen editors in descending index order within each group, preserving focus.
-        closable.sort_unstable_by_key(|&(_, group, index)| (group, Reverse(index)));
-        for tabs in closable.chunk_by(|a, b| a.1 == b.1) {
-            let group = tabs[0].1;
-            // Closing the owner removes its secondary group. Never ask with_group to restore that group.
-            if self.editors.is_side_group(self.editors.id) {
-                let entries = self.editors.group_tabs(group).0;
-                if tabs.iter().any(|&(_, _, index)| self.editors.side_by_sides.get(&entries[index].model_id) == Some(&self.editors.id)) {
-                    self.leave_side_group();
+        let selected: Vec<(u32, u32)> = closable.iter().map(|&(_, group, index)| (group, self.editors.group_tabs(group).0[index].model_id)).collect();
+        let confirming = self.terminals_to_confirm(&selected);
+        if !confirming.is_empty() {
+            // terminalEditorInput.ts `showConfirm` / `confirm`: killing a terminal with running child processes
+            // asks before its editor closes, so the editor limit's close continues after the dialog.
+            let message = crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalEditorInput#confirmDirtyTerminal.message"), "Do you want to terminate running processes?").into_owned();
+            let detail = if confirming.len() > 1 {
+                let mut detail = confirming.join("\n");
+                detail.push_str("\n\n");
+                detail.push_str(&crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalEditorInput#confirmDirtyTerminals.detail"), "Closing will terminate the running processes in the terminals."));
+                detail
+            } else {
+                crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalEditorInput#confirmDirtyTerminal.detail"), "Closing will terminate the running processes in this terminal.").into_owned()
+            };
+            let primary = crate::nls::localize_key(Some("vs/workbench/contrib/terminal/browser/terminalEditorInput#confirmDirtyTerminal.button"), "&&Terminate").into_owned();
+            let cancel = crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel").into_owned();
+            let main_window = self.auxiliary_windows.main_window;
+            cx.spawn(async move |workbench, cx| {
+                let answer = main_window.and_then(|window| {
+                    window.update(cx, |_, window, cx| show_message_box(window, InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &[&primary, &cancel], None, cx)).ok()
+                });
+                let confirmed = match answer {
+                    Some(answer) => matches!(answer.await, Ok((0, _))),
+                    None => true,
+                };
+                if confirmed {
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        workbench.close_trimmed_tabs(&selected);
+                        workbench.editors_changed(cx);
+                    });
                 }
+            })
+            .detach();
+            return false;
+        }
+        self.close_trimmed_tabs(&selected);
+        true
+    }
+
+    /// `TerminalEditorInput.showConfirm`: only `editor` and `always` confirm, and only when the instance has
+    /// running child processes.
+    fn terminals_to_confirm(&self, selected: &[(u32, u32)]) -> Vec<String> {
+        if !matches!(self.setting("terminal.integrated.confirmOnKill").as_str(), Some("editor" | "always")) {
+            return Vec::new();
+        }
+        selected
+            .iter()
+            .filter_map(|&(group, model_id)| {
+                let tab = self.editors.group_tabs(group).0.iter().find(|tab| tab.model_id == model_id)?;
+                let id = terminal_editor_id(tab)?;
+                let instance = self.terminal_view.instance(id)?;
+                instance.has_child_processes().then(|| instance.title())
+            })
+            .collect()
+    }
+
+    fn close_trimmed_tabs(&mut self, selected: &[(u32, u32)]) {
+        let mut groups: Vec<u32> = selected.iter().map(|&(group, _)| group).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        for group in groups {
+            let entries = self.editors.group_tabs(group).0;
+            let mut indices: Vec<usize> = selected
+                .iter()
+                .filter(|&&(selected_group, _)| selected_group == group)
+                .filter_map(|&(_, model_id)| entries.iter().position(|tab| tab.model_id == model_id))
+                .collect();
+            // Close in descending index order within each group, preserving focus.
+            indices.sort_unstable_by_key(|&index| Reverse(index));
+            indices.dedup();
+            // Closing the owner removes its secondary group. Never ask with_group to restore that group.
+            if self.editors.is_side_group(self.editors.id)
+                && indices.iter().any(|&index| self.editors.side_by_sides.get(&entries[index].model_id) == Some(&self.editors.id))
+            {
+                self.leave_side_group();
             }
             self.with_group(group, |workbench| {
-                for &(_, _, index) in tabs {
+                for index in indices {
                     workbench.editors.close(index);
                 }
             });
@@ -75,7 +141,6 @@ impl Workbench {
                 self.close_group_if_empty(group);
             }
         }
-        true
     }
 
     fn scratchpad_editor(&self, tab: &OpenEditor) -> bool {
