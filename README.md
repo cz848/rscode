@@ -50,11 +50,11 @@ GitHub recorded over 27,000 downloads of [RSCode 1.151.0.4 packages](https://git
 ## Coverage
 
 <!-- coverage:start -->
-![677 of 685 items done. 435 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
+![676 of 685 items done. 434 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
 
 The [ledger](port/ledger.md) tracks 442 parts and 243 milestone tasks. 1 work item is still open: 1 for Windows. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
 
-<details><summary>7 parts with open gaps · Area and milestone details</summary>
+<details><summary>8 parts with open gaps · Area and milestone details</summary>
 
 Each part counts once, even when several issues describe its gaps.
 
@@ -64,6 +64,7 @@ Each part counts once, even when several issues describe its gaps.
 - `workbench/contrib/terminal` · 2 gaps · [#897](https://github.com/rokartur/rscode/issues/897)
 - `editor/browser` · 1 gap
 - `seam/bun-runtime` · 1 gap · [#226](https://github.com/rokartur/rscode/issues/226)
+- `workbench/parts/editor` · 1 gap
 - `workbench/services/textfile` · 1 gap · [#1759](https://github.com/rokartur/rscode/issues/1759)
 
 **Parts by area**
@@ -74,7 +75,7 @@ Each part counts once, even when several issues describe its gaps.
 - Workbench services: editors, views, layout, themes, storage · 66 verified, 1 with gaps, 30 left out
 - Extension API: the calls extensions make into the editor · 59 verified, 0 with gaps, 31 left out
 - Editor features: find, folding, suggest, hover, multi-cursor · 57 verified, 0 with gaps, 3 left out
-- Window parts: title bar, activity bar, side bar, panel, status bar · 11 verified, 1 with gaps, 2 left out
+- Window parts: title bar, activity bar, side bar, panel, status bar · 10 verified, 2 with gaps, 2 left out
 - Extension host: runs unmodified VS Code extensions · 6 verified, 1 with gaps, 0 left out
 - Whole-app checks: look, memory, no telemetry, Open VSX gallery · 5 verified, 0 with gaps, 0 left out
 - Text editor core: model, view, cursor · 1 verified, 1 with gaps, 2 left out
