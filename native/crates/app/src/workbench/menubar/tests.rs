@@ -4,6 +4,7 @@ use exthost::scan::scan_extension;
 use gpui::TestAppContext;
 
 use super::*;
+use super::focus::CompactPlacement;
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
@@ -760,4 +761,150 @@ fn the_activity_bar_context_menu_toggles_the_compact_menu(cx: &mut TestAppContex
     assert_eq!(leading(false, cx), [("toggleMenuVisibility".to_owned(), false)]);
     cx.update(|window, cx| workbench.update(cx, |workbench, cx| drop(workbench.execute_command("toggleMenuVisibility", Vec::new(), window, cx))));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("window.menuBarVisibility")), json!("compact"));
+}
+
+/// menubar.ts `createOverflowMenu` (`tabindex: 0` and `KEY_UP` `triggerKeys`): Enter, Space and the compact mode's
+/// horizontal arrow open the compact menu with its first item focused, not Down; the activity bar's horizontal
+/// direction follows `workbench.sideBar.location`. Driven directly so it runs where macOS keeps the native menu.
+#[gpui::test]
+fn the_compact_menu_button_opens_on_upstream_key_up_triggers(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let button = workbench.update_in(cx, |workbench, window, cx| {
+        let handle = cx.focus_handle();
+        workbench.menubar_focus.set_compact_button(handle.clone());
+        workbench.menubar_focus.compact_bounds.set(gpui::bounds(gpui::point(px(2.), px(4.)), gpui::size(px(30.), px(24.))));
+        window.focus(&handle, cx);
+        handle
+    });
+    let key_up = |key: &'static str, placement: CompactPlacement, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.compact_menu_key_up_for(placement, &gpui::Keystroke::parse(key).unwrap(), window, cx))
+    };
+    let close = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.hide_context_menu(window, cx);
+            window.focus(&button, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.menubar_focus.state), MenubarState::Visible, "an ordinary menu hide unfocuses the bar");
+    };
+    for key in ["enter", "space", "right"] {
+        assert!(key_up(key, CompactPlacement::TitleBar, cx), "{key} opens the title bar's compact menu");
+        workbench.read_with(cx, |workbench, _| {
+            let menu = workbench.context_menu.as_ref().expect("the compact menu opens");
+            assert!(menu.menubar && menu.keyboard_navigation);
+            let root = &menu.levels[0];
+            assert!(root.focused.is_some_and(|index| matches!(root.actions[index], MenuAction::Submenu { .. })), "the first menu has the focus");
+            assert!(root.origin.x <= px(10.), "the title bar's compact menu opens below its button");
+        });
+        close(cx);
+    }
+    assert!(!key_up("down", CompactPlacement::TitleBar, cx), "createOverflowMenu does not list Down for compact");
+    assert!(!key_up("alt-enter", CompactPlacement::TitleBar, cx), "a modified key does not trigger");
+
+    let activity = CompactPlacement::ActivityBar { sidebar_right: false };
+    assert!(key_up("right", activity, cx), "Right opens the activity bar's compact menu when the side bar is on the left");
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.context_menu.as_ref().unwrap().levels[0].origin.x >= px(32.), "the menu opens beside the button");
+    });
+    close(cx);
+    let right_sidebar = CompactPlacement::ActivityBar { sidebar_right: true };
+    assert!(!key_up("right", right_sidebar, cx), "with the side bar on the right, Right is not the menu's direction");
+    assert!(key_up("left", right_sidebar, cx), "Left opens it instead");
+    close(cx);
+}
+
+/// menubar.ts `onDidCancel` (`focusState = FOCUSED` focuses `overflowMenu.buttonElement`) and `setUnfocusedState`
+/// on a second Escape; Left at the root is swallowed by the container (`focusPrevious` is a no-op in compact).
+#[gpui::test]
+fn the_compact_menu_escape_returns_focus_to_its_button_then_lets_go(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let button = workbench.update_in(cx, |workbench, window, cx| {
+        let handle = cx.focus_handle();
+        workbench.menubar_focus.set_compact_button(handle.clone());
+        workbench.menubar_focus.compact_bounds.set(gpui::bounds(gpui::point(px(2.), px(4.)), gpui::size(px(30.), px(24.))));
+        window.focus(&handle, cx);
+        handle
+    });
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert!(workbench.compact_menu_key_up_for(CompactPlacement::TitleBar, &gpui::Keystroke::parse("enter").unwrap(), window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.menubar_focus.state), MenubarState::Open);
+
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().map(|menu| menu.levels.len())), Some(2), "Right opens the focused top-level menu's submenu");
+
+    cx.simulate_keystrokes("left");
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().map(|menu| menu.levels.len())), Some(1), "Left closes the submenu");
+
+    cx.simulate_keystrokes("left");
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.menubar_focus.state, workbench.context_menu.as_ref().map(|menu| menu.levels.len()))), (MenubarState::Open, Some(1)), "Left at the root neither switches titles nor closes");
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| {
+        assert_eq!(workbench.menubar_focus.state, MenubarState::Focused);
+        assert!(workbench.context_menu.is_none());
+        assert!(button.is_focused(window), "Escape returns focus to the compact menu button");
+    });
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| {
+        assert_eq!(workbench.menubar_focus.state, MenubarState::Visible, "a second Escape lets go of the bar");
+        assert!(!button.is_focused(window));
+    });
+
+    // `toggleFocus`: an unfocused compact button takes the focus, an already focused one lets go.
+    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_compact_menu_focus(button.clone(), window, cx));
+    workbench.update_in(cx, |workbench, window, _| {
+        assert_eq!(workbench.menubar_focus.state, MenubarState::Focused);
+        assert!(button.is_focused(window));
+    });
+    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_compact_menu_focus(button.clone(), window, cx));
+    workbench.update_in(cx, |workbench, window, _| {
+        assert_eq!(workbench.menubar_focus.state, MenubarState::Visible);
+        assert!(!button.is_focused(window));
+    });
+}
+
+/// activitybarPart.ts `registerKeyboardNavigationListeners` and `preventLoopNavigation`: on the real drawn activity
+/// bar, Right (or Down on the last item) reaches the global bar, and Up/Left on the global bar reaches the last item.
+#[gpui::test]
+fn activity_bar_arrows_reach_the_global_bar_and_back_without_wrapping(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let (first, last) = workbench.update_in(cx, |workbench, window, cx| {
+        assert!(workbench.focus_action_bar("activity", window, cx));
+        let items = workbench.drawn_action_bar_items("activity");
+        assert!(items.len() > 1, "the activity bar has several items");
+        let first = items.first().unwrap().clone();
+        let last = items.last().unwrap().clone();
+        (first, last)
+    });
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&first, cx));
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_action_bar(window)), Some("global-activity"));
+
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| assert!(last.is_focused(window), "Up on the global bar focuses the last activity item"));
+
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_action_bar(window)), Some("global-activity"), "Down on the last item moves to the global bar without wrapping");
+
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&first, cx));
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    workbench.update_in(cx, |_, window, _| assert!(first.is_focused(window), "Up on the first item with no compact menu does not wrap"));
 }

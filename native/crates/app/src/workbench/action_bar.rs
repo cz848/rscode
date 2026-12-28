@@ -28,6 +28,39 @@ struct DrawnItem {
     bounds: Bounds<Pixels>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ActivityBarKeyAction {
+    FocusActivityBar,
+    FocusGlobalActivityBar,
+    FocusLastActivityItem,
+    ToggleCompactMenu,
+}
+
+/// `activitybarPart.ts` `installMenubar` (`menuBarContainer` keydown), `registerKeyboardNavigationListeners`
+/// (`compositeBarContainer` and `globalCompositeBar.element` keydown), with `ActionBar` (`preventLoopNavigation: true`)
+/// first taking the Up/Down keys that have a neighbor in the bar. `None` leaves the key to the bar's own items.
+fn activity_bar_key_action(bar: &str, key: &str, current: usize, last: usize) -> Option<ActivityBarKeyAction> {
+    match bar {
+        "activity-menubar" => match key {
+            "down" | "right" => Some(ActivityBarKeyAction::FocusActivityBar),
+            _ => None,
+        },
+        "activity" => match key {
+            "down" if current == last => Some(ActivityBarKeyAction::FocusGlobalActivityBar),
+            "right" => Some(ActivityBarKeyAction::FocusGlobalActivityBar),
+            "up" if current == 0 => Some(ActivityBarKeyAction::ToggleCompactMenu),
+            "left" => Some(ActivityBarKeyAction::ToggleCompactMenu),
+            _ => None,
+        },
+        "global-activity" => match key {
+            "up" if current == 0 => Some(ActivityBarKeyAction::FocusLastActivityItem),
+            "left" => Some(ActivityBarKeyAction::FocusLastActivityItem),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl Workbench {
     /// The bar's container with its key handler; rendering it forgets the items the last frame drew.
     pub(super) fn action_bar(&self, bar: &'static str, vertical: bool, container: Div, cx: &mut Context<Self>) -> Div {
@@ -163,22 +196,73 @@ impl Workbench {
         true
     }
 
-    /// actionbar.ts `onKeyDown`: the previous and next keys of the orientation loop around, Home and End jump.
-    fn action_bar_key(&mut self, bar: &'static str, vertical: bool, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// `activitybarPart.ts` `this.focus(index)` with the last visible pane composite's index: the last item of `bar`.
+    pub(super) fn focus_action_bar_last(&mut self, bar: &'static str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let drawn = self.action_bars.drawn.borrow();
-        let Some(items) = drawn.get(bar) else { return };
-        let Some(current) = items.iter().position(|item| item.focus.is_focused(window)) else { return };
+        let Some(focus) = drawn.get(bar).and_then(|items| items.last()).map(|item| item.focus.clone()) else { return false };
+        drop(drawn);
+        window.focus(&focus, cx);
+        self.action_bars.last.insert(bar, focus);
+        true
+    }
+
+    /// actionbar.ts `onKeyDown`: the previous and next keys of the orientation move (looping around unless the bar
+    /// sets `preventLoopNavigation`, as the activity bar's bars do), Home and End jump.
+    fn action_bar_key(&mut self, bar: &'static str, vertical: bool, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (current, last) = {
+            let drawn = self.action_bars.drawn.borrow();
+            let Some(items) = drawn.get(bar) else { return };
+            let Some(current) = items.iter().position(|item| item.focus.is_focused(window)) else { return };
+            (current, items.len() - 1)
+        };
+        let compact_shown = self.action_bars.drawn.borrow().get("activity-menubar").is_some_and(|items| !items.is_empty());
+        if !event.keystroke.modifiers.modified() {
+            match activity_bar_key_action(bar, event.keystroke.key.as_str(), current, last) {
+                Some(ActivityBarKeyAction::FocusActivityBar) => {
+                    let focused = self.focus_action_bar("activity", window, cx);
+                    if focused {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                Some(ActivityBarKeyAction::FocusGlobalActivityBar) => {
+                    let focused = self.focus_action_bar("global-activity", window, cx);
+                    if focused {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                Some(ActivityBarKeyAction::FocusLastActivityItem) => {
+                    let focused = self.focus_action_bar_last("activity", window, cx);
+                    if focused {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                Some(ActivityBarKeyAction::ToggleCompactMenu) => {
+                    if compact_shown {
+                        let handle = self.action_bar_focus("activity-menubar", "menu", cx);
+                        self.toggle_compact_menu_focus(handle, window, cx);
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                None => {}
+            }
+        }
+        let prevent_loop = matches!(bar, "activity" | "activity-menubar" | "global-activity");
         let (previous, next) = if vertical { ("up", "down") } else { ("left", "right") };
-        let last = items.len() - 1;
         let target = match event.keystroke.key.as_str() {
-            key if key == previous => if current == 0 { last } else { current - 1 },
-            key if key == next => if current == last { 0 } else { current + 1 },
+            key if key == previous => if current == 0 { if prevent_loop { return } else { last } } else { current - 1 },
+            key if key == next => if current == last { if prevent_loop { return } else { 0 } } else { current + 1 },
             "home" => 0,
             "end" => last,
             _ => return,
         };
-        let focus = items[target].focus.clone();
-        drop(drawn);
+        let focus = {
+            let drawn = self.action_bars.drawn.borrow();
+            drawn[bar][target].focus.clone()
+        };
         cx.stop_propagation();
         window.focus(&focus, cx);
         self.action_bars.last.insert(bar, focus);
@@ -196,5 +280,31 @@ impl Workbench {
     pub(super) fn focused_action_bar_item(&self, window: &Window) -> Option<Bounds<Pixels>> {
         let drawn = self.action_bars.drawn.borrow();
         drawn.values().flatten().find(|item| item.focus.is_focused(window)).map(|item| item.bounds)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ActivityBarKeyAction as A, activity_bar_key_action as action};
+
+    #[test]
+    fn activity_bar_cross_bar_arrows_follow_activitybar_part_listeners() {
+        assert_eq!(action("activity-menubar", "down", 0, 0), Some(A::FocusActivityBar));
+        assert_eq!(action("activity-menubar", "right", 0, 0), Some(A::FocusActivityBar));
+        assert_eq!(action("activity-menubar", "up", 0, 0), None);
+        assert_eq!(action("activity-menubar", "left", 0, 0), None);
+
+        assert_eq!(action("activity", "down", 0, 2), None, "Down with a next item moves inside the activity bar");
+        assert_eq!(action("activity", "down", 2, 2), Some(A::FocusGlobalActivityBar));
+        assert_eq!(action("activity", "right", 0, 2), Some(A::FocusGlobalActivityBar));
+        assert_eq!(action("activity", "up", 0, 2), Some(A::ToggleCompactMenu));
+        assert_eq!(action("activity", "up", 1, 2), None, "Up with a previous item moves inside the activity bar");
+        assert_eq!(action("activity", "left", 1, 2), Some(A::ToggleCompactMenu));
+
+        assert_eq!(action("global-activity", "up", 0, 0), Some(A::FocusLastActivityItem));
+        assert_eq!(action("global-activity", "left", 0, 0), Some(A::FocusLastActivityItem));
+        assert_eq!(action("global-activity", "down", 0, 0), None);
+
+        assert_eq!(action("editor-actions", "down", 2, 2), None);
     }
 }

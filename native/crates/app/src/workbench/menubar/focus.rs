@@ -24,11 +24,42 @@ pub enum MenubarState {
     Open,
 }
 
+/// Where the compact menu button lives: `compactMode.horizontal` is Right in the title bar, and in the
+/// activity bar follows `workbench.sideBar.location` (`menubarControl.ts` `currentCompactMenuMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum CompactPlacement {
+    #[default]
+    TitleBar,
+    ActivityBar { sidebar_right: bool },
+}
+
+impl CompactPlacement {
+    /// `currentCompactMenuMode`'s `horizontal`: `Right` opens on `Right` at `KEY_UP`, `Left` on `Left`.
+    fn trigger_key(self) -> &'static str {
+        match self {
+            CompactPlacement::TitleBar => "right",
+            CompactPlacement::ActivityBar { sidebar_right: false } => "right",
+            CompactPlacement::ActivityBar { sidebar_right: true } => "left",
+        }
+    }
+
+    /// `showCustomMenu` with `compactMode.horizontal`: beside the button in the activity bar, below in the title bar.
+    fn beside(self) -> bool {
+        matches!(self, CompactPlacement::ActivityBar { .. })
+    }
+}
+
 #[derive(Default)]
 pub struct MenubarFocus {
     pub state: MenubarState,
     /// `focusedMenu.index`: the title with the focus, or whose menu is open.
     pub focused: Option<usize>,
+    /// The current `Focused`/`Open` session belongs to a compact menu button rather than the title row.
+    pub compact: bool,
+    /// The rendered compact button's focus handle, for Tab-focused keys and Escape returning from its menu.
+    compact_button: RefCell<Option<FocusHandle>>,
+    /// Bounds of the rendered compact button, the anchor of its menu.
+    pub compact_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Original title index to open once the toggle bar has measured its buttons.
     pub(super) pending_mnemonic: Option<usize>,
     mnemonics_in_use: bool,
@@ -58,6 +89,14 @@ impl MenubarFocus {
 
     pub fn handle(&self) -> Option<&FocusHandle> {
         self.handle.as_ref()
+    }
+
+    pub fn set_compact_button(&self, handle: FocusHandle) {
+        *self.compact_button.borrow_mut() = Some(handle);
+    }
+
+    fn compact_button_focused(&self, window: &Window) -> bool {
+        self.compact_button.borrow().as_ref().is_some_and(|handle| handle.is_focused(window))
     }
 
     fn title_at(&self, position: Point<Pixels>) -> Option<usize> {
@@ -161,6 +200,94 @@ impl Workbench {
         self.setting("window.enableMenuBarMnemonics") != false
     }
 
+    /// `menubar.ts` `createOverflowMenu` (`tabindex: 0`): the compact button's `KEY_UP` listener opens its menu
+    /// with the first item focused on Enter, Space, or `compactMode.horizontal`'s arrow (Enter/Space/Right for the
+    /// title bar; Enter/Space and Right, or Left when the side bar is on the right, in the activity bar).
+    /// `menubar.ts` `onMenuTriggered(OVERFLOW_INDEX, true)` on `MOUSE_DOWN`: opens without selecting an item, or
+    /// closes and unfocuses when the compact menu is already open.
+    pub(in crate::workbench) fn compact_menu_mouse_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.is_some() && self.menubar_focus.compact {
+            self.set_menubar_unfocused(window, cx);
+        } else if self.context_menu.is_none() {
+            let placement = self.menubar_compact_placement(window);
+            self.open_compact_menubar(placement, false, window, cx);
+        }
+    }
+
+    pub(in crate::workbench) fn compact_menu_key_up(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let placement = self.menubar_compact_placement(window);
+        self.compact_menu_key_up_for(placement, keystroke, window, cx)
+    }
+
+    pub(in crate::workbench) fn compact_menu_key_up_for(&mut self, placement: CompactPlacement, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if keystroke.modifiers.modified() || self.context_menu.is_some() {
+            return false;
+        }
+        if keystroke.key != "enter" && keystroke.key != "space" && keystroke.key != placement.trigger_key() {
+            return false;
+        }
+        if !self.menubar_focus.compact_button_focused(window) {
+            return false;
+        }
+        self.open_compact_menubar(placement, true, window, cx);
+        true
+    }
+
+    pub(super) fn menubar_compact_placement(&self, window: &Window) -> CompactPlacement {
+        if self.compact_menu_in_activity_bar(window) {
+            CompactPlacement::ActivityBar { sidebar_right: self.setting("workbench.sideBar.location").as_str() == Some("right") }
+        } else {
+            CompactPlacement::TitleBar
+        }
+    }
+
+    /// `menubar.ts` `focusState = OPEN` with `openedViaKeyboard` for `OVERFLOW_INDEX`: the menus open under the
+    /// compact button (or beside it in the activity bar), its button keeping `focus_to_return` for Escape.
+    pub(in crate::workbench) fn open_compact_menubar(&mut self, placement: CompactPlacement, select_first: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.is_some() {
+            return;
+        }
+        let Some(button) = self.menubar_focus.compact_button.borrow().clone() else { return };
+        if !button.is_focused(window) {
+            window.focus(&button, cx);
+        }
+        let anchor = self.menubar_focus.compact_bounds.get();
+        self.show_custom_menu(None, anchor, placement.beside(), window, cx);
+        let Some(menu) = self.context_menu.as_mut() else {
+            self.set_menubar_unfocused(window, cx);
+            return;
+        };
+        menu.menubar = true;
+        menu.mnemonics = false;
+        if select_first && !menu.levels.is_empty() {
+            let root = &mut menu.levels[0];
+            root.focused = super::super::context_menu::focus_next(&root.actions, root.actions.len().saturating_sub(1));
+            menu.keyboard_navigation = true;
+        }
+        self.menubar_focus.compact = true;
+        self.menubar_focus.handle = Some(button);
+        self.menubar_focus.state = MenubarState::Open;
+        self.menubar_focus.focused = None;
+        self.menubar_focus.pending_mnemonic = None;
+        cx.notify();
+    }
+
+    /// `menubar.ts` `toggleFocus` for the compact overflow button: focus it (`MenubarState.FOCUSED`) when
+    /// unfocused, or let go (`setUnfocusedState`) when it already has the focus and no menu is open.
+    pub(in crate::workbench) fn toggle_compact_menu_focus(&mut self, handle: FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        self.menubar_focus.set_compact_button(handle.clone());
+        if handle.is_focused(window) && self.context_menu.is_none() {
+            self.set_menubar_unfocused(window, cx);
+            return;
+        }
+        self.menubar_focus.focus_to_return = window.focused(cx);
+        self.menubar_focus.handle = Some(handle);
+        self.menubar_focus.compact = true;
+        self.menubar_focus.focused = None;
+        self.menubar_focus.pending_mnemonic = None;
+        self.set_menubar_state(MenubarState::Focused, window, cx);
+    }
+
     /// `setUnfocusedState`.
     pub(in crate::workbench) fn set_menubar_unfocused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hidden = match menubar_visibility(&self.setting("window.menuBarVisibility")) {
@@ -168,7 +295,13 @@ impl Workbench {
             "classic" => crate::full_screen::is_full_screen(window),
             _ => false,
         };
+        let compact_button = self.menubar_focus.compact_button.borrow().clone();
         self.set_menubar_state(if hidden { MenubarState::Hidden } else { MenubarState::Visible }, window, cx);
+        if self.menubar_focus.compact && compact_button.as_ref().is_some_and(|handle| handle.is_focused(window)) {
+            // `overflowMenu.buttonElement.blur()`: a compact session blurred without a `focusToReturn` lets go.
+            window.blur(cx);
+        }
+        self.menubar_focus.compact = false;
         self.menubar_focus.mnemonics_in_use = false;
         self.menubar_focus.show_mnemonics = false;
         cx.notify();
@@ -383,10 +516,67 @@ impl Workbench {
     /// Escape at its root, which closes it back to the focused title (`onDidCancel`).
     pub(in crate::workbench) fn menubar_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let state = self.menubar_focus.state;
-        if state < MenubarState::Focused || keystroke.modifiers.modified() {
+        if keystroke.modifiers.modified() {
             return false;
         }
         let key = keystroke.key.as_str();
+        // menubar.ts container `keydown` with Escape on the focused (not open) compact button: `setUnfocusedState`.
+        if state < MenubarState::Focused && self.menubar_focus.compact_button_focused(window) {
+            if key == "escape" {
+                self.set_menubar_unfocused(window, cx);
+                window.blur(cx);
+                return true;
+            }
+            return false;
+        }
+        if state < MenubarState::Focused {
+            return false;
+        }
+        if state == MenubarState::Open && self.menubar_focus.compact {
+            let Some(menu) = self.context_menu.as_ref().filter(|menu| menu.menubar) else { return false };
+            let root = menu.levels.len() == 1;
+            let open = &menu.levels[0];
+            let on_submenu = open.focused.is_some_and(|index| matches!(open.actions[index], MenuAction::Submenu { .. }));
+            if root {
+                match key {
+                    "escape" => {
+                        // Menu `onDidCancel` sets `focusState = FOCUSED`, which focuses the overflow button.
+                        let handle = self.menubar_focus.compact_button.borrow().clone();
+                        self.close_menubar_menu(window, cx);
+                        if let Some(handle) = handle {
+                            self.menubar_focus.focus_to_return = self.menubar_focus.focus_to_return.clone().filter(|previous| previous != &handle);
+                            self.menubar_focus.handle = Some(handle.clone());
+                            self.menubar_focus.compact = true;
+                            self.set_menubar_state(MenubarState::Focused, window, cx);
+                            window.focus(&handle, cx);
+                        } else {
+                            self.set_menubar_unfocused(window, cx);
+                        }
+                        return true;
+                    }
+                    // `focusPrevious`/`focusNext` are no-ops in compact mode but the container still swallows them;
+                    // `context_menu_key` takes Right first when a submenu item is focused (opens that submenu).
+                    "left" => return true,
+                    "right" if !on_submenu => return true,
+                    _ => return false,
+                }
+            }
+            return false;
+        }
+        if state == MenubarState::Focused && self.menubar_focus.compact {
+            if !self.menubar_focus.compact_button_focused(window) {
+                self.set_menubar_unfocused(window, cx);
+                return false;
+            }
+            return match key {
+                "escape" => {
+                    self.set_menubar_unfocused(window, cx);
+                    true
+                }
+                "left" | "right" => true,
+                _ => false,
+            };
+        }
         if state == MenubarState::Open {
             let Some(menu) = self.context_menu.as_ref().filter(|menu| menu.menubar) else { return false };
             let root = menu.levels.len() == 1;

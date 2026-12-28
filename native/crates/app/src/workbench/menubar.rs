@@ -328,9 +328,10 @@ impl Workbench {
         if !self.compact_menu_in_activity_bar(window) {
             return None;
         }
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        let anchor = bounds.clone();
-        let open = move |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| workbench.show_custom_menu(None, anchor.get(), true, window, cx);
+        let bounds = self.menubar_focus.compact_bounds.clone();
+        let open = move |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| workbench.compact_menu_mouse_down(window, cx);
+        let item_focus = self.action_bar_focus("activity-menubar", "menu", cx);
+        self.menubar_focus.set_compact_button(item_focus);
         let foreground = self.color("activityBar.inactiveForeground");
         let label = crate::nls::localize_key(Some("vs/base/browser/ui/menu/menubar#mAppMenu"), "Application Menu").into_owned();
         let button = div()
@@ -352,19 +353,13 @@ impl Workbench {
                     open(workbench, window, cx)
                 })
             })
-            // menubar.ts `createOverflowMenu`: a tab stop that Enter and Space open.
-            .on_click({
-                let open = open.clone();
-                cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
-                    if event.is_keyboard() {
-                        open(workbench, window, cx)
-                    }
-                })
-            })
             .on_a11y_action(gpui::accesskit::Action::Click, {
                 let workbench = cx.entity().downgrade();
                 move |_, window, cx| {
-                    let _ = workbench.update(cx, |workbench, cx| open(workbench, window, cx));
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        let placement = workbench.menubar_compact_placement(window);
+                        workbench.open_compact_menubar(placement, true, window, cx);
+                    });
                 }
             })
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {
@@ -372,7 +367,11 @@ impl Workbench {
                 workbench.show_activity_bar_context_menu_on(true, event.position, window, cx)
             }));
         let item = self.action_bar_item("activity-menubar", "menu", button, cx);
-        Some(self.action_bar("activity-menubar", true, div().w_full().child(item), cx))
+        Some(self.action_bar("activity-menubar", true, div().w_full().child(item), cx).on_key_up(cx.listener(|workbench, event: &gpui::KeyUpEvent, window, cx| {
+            if workbench.compact_menu_key_up(&event.keystroke, window, cx) {
+                cx.stop_propagation();
+            }
+        })))
     }
 
     /// `runActionInRenderer` of a menu click: the command gets `{ from: 'menu' }` (window.ts `vscode:runAction`).
@@ -521,15 +520,28 @@ impl Workbench {
         let menubar = div().h_full().flex().text_size(px(MENU_TITLE_FONT_SIZE)).text_color(foreground);
         if visibility == "compact" {
             self.set_menubar_overflow(None, window, cx);
-            let bounds = Rc::new(Cell::new(Bounds::default()));
-            let menu = button("menubar-compact".into(), bounds.clone())
+            let bounds = self.menubar_focus.compact_bounds.clone();
+            let focus = self.action_bar_focus("titlebar-compact-menubar", "compact", cx);
+            self.menubar_focus.set_compact_button(focus.clone());
+            let label = crate::nls::localize_key(Some("vs/base/browser/ui/menu/menubar#mAppMenu"), "Application Menu").into_owned();
+            let menu = button("menubar-compact".into(), bounds)
+                .track_focus(&focus)
+                .tab_stop(true)
+                .role(gpui::Role::MenuItem)
+                .aria_label(label)
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
                     // A frameless Linux bar moves the window from a press under it (title_bar_style.rs `drag_region`).
                     cx.stop_propagation();
-                    workbench.show_custom_menu(None, bounds.get(), false, window, cx)
+                    workbench.compact_menu_mouse_down(window, cx);
+                }))
+                .on_key_up(cx.listener(|workbench, event: &gpui::KeyUpEvent, window, cx| {
+                    if workbench.compact_menu_key_up(&event.keystroke, window, cx) {
+                        cx.stop_propagation();
+                    }
                 }))
                 .w(px(APP_ICON_WIDTH))
                 .justify_center()
+                .when(focus.is_focused(window), |menu| menu.bg(selection).child(div().absolute().inset_0().border_1().border_color(focus_border)))
                 .hover(|menu| menu.bg(selection))
                 .child(self.icon("menu", 16., 16., foreground));
             return Some(menubar.child(menu));
