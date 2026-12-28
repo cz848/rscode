@@ -256,8 +256,8 @@ impl Registry {
         for (id, description) in extensions {
             registry.register_configuration_defaults(id, description);
         }
-        // The core plaintext language (modesRegistry.ts), then each `contributes.languages` id.
-        registry.override_identifiers.push("plaintext".into());
+        // The core languages (modesRegistry.ts, then output, SCM and binary files), then each `contributes.languages` id.
+        registry.override_identifiers.extend(["plaintext", "Log", "scminput", "code-text-binary"].map(String::from));
         for (_, description) in extensions {
             for language in description["contributes"]["languages"].as_array().into_iter().flatten() {
                 if let Some(id) = language["id"].as_str().filter(|id| !registry.override_identifiers.iter().any(|known| known == id)) {
@@ -869,6 +869,14 @@ mod tests {
         assert_eq!(default("terminal.integrated.lineHeight"), if linux { json!(1.1) } else { json!(1) });
         assert_eq!(default("editor.renderFinalNewline"), json!(if linux { "dimmed" } else { "on" }));
         assert_eq!(Registry::core_of_quality(true).properties["window.menuStyle"].default_default, Some(json!(if mac { "native" } else { "inherit" })));
+    }
+
+    #[test]
+    fn the_core_languages_can_be_overridden() {
+        let registry = Registry::with_extensions(&[]);
+        for id in ["plaintext", "Log", "scminput", "code-text-binary"] {
+            assert!(registry.override_identifiers.iter().any(|known| known == id), "{id}");
+        }
     }
 
     #[test]
