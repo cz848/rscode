@@ -267,12 +267,21 @@ impl HostSync {
     pub fn send_tabs(&mut self, group: &EditorGroup) {
         let groups: Vec<(u32, Vec<Value>)> = group.column_ids().into_iter().map(|id| (id, self.group_tab_dtos(group, id))).collect();
         let same_groups = groups.iter().map(|(id, _)| *id).eq(self.tabs.iter().map(|(id, _)| *id));
-        if !same_groups || self.active_group != group.id {
+        // mainThreadEditorTabs.ts: only structural group changes (add, remove, move) rebuild the whole model.
+        if !same_groups {
             let model: Vec<Value> = groups.iter().enumerate().map(|(column, (id, tabs))| json!({ "groupId": id, "isActive": *id == group.id, "viewColumn": column, "tabs": tabs })).collect();
             self.send("ExtHostEditorTabs", "$acceptEditorTabModel", vec![Value::Array(model)]);
             self.tabs = groups;
             self.active_group = group.id;
             return;
+        }
+        // `_onDidGroupActivate`: switching the active group sends `$acceptTabGroupUpdate`, so the individual
+        // `$acceptTabOperation` events for tabs evicted by the same change still reach the extension host.
+        if self.active_group != group.id {
+            let column = groups.iter().position(|(id, _)| *id == group.id).unwrap_or(0);
+            let tabs = groups.iter().find(|(id, _)| *id == group.id).map(|(_, tabs)| Value::Array(tabs.clone())).unwrap_or(Value::Null);
+            self.send("ExtHostEditorTabs", "$acceptTabGroupUpdate", vec![json!({ "groupId": group.id, "isActive": true, "viewColumn": column, "tabs": tabs })]);
+            self.active_group = group.id;
         }
         for (id, tabs) in groups {
             self.send_group_tabs(id, tabs);
@@ -304,8 +313,10 @@ impl HostSync {
     fn send_group_tabs(&mut self, group: u32, tabs: Vec<Value>) {
         let slot = self.tabs.iter().position(|(id, _)| *id == group).expect("the host has the group");
         let mut sent = self.tabs[slot].1.clone();
-        for index in (0..sent.len()).rev() {
-            // As many tabs of an id stay as are shown: two may share one (rscode#1629).
+        let mut index = 0;
+        // `editorGroupView.ts` `doCloseEditors` closes editors in order, emitting one `EDITOR_CLOSE` per tab;
+        // send them in tab order with the index each tab had when it closed.
+        while index < sent.len() {
             let id = sent[index]["id"].clone();
             let count = |tabs: &[Value]| tabs.iter().filter(|tab| tab["id"] == id).count();
             if count(&sent) > count(&tabs) {
@@ -315,6 +326,8 @@ impl HostSync {
                 for tab in sent.iter_mut().filter(|tab| tab["id"] == id) {
                     tab["isActive"] = json!(false);
                 }
+            } else {
+                index += 1;
             }
         }
         for (index, tab) in tabs.iter().enumerate() {
@@ -1107,6 +1120,55 @@ mod tests {
             assert_eq!(shown, tabs.iter().map(|tab| tab["id"].clone()).collect::<Vec<_>>());
             assert_eq!(active_id, tabs.iter().find(|tab| tab["isActive"] == true).map_or(Value::Null, |tab| tab["id"].clone()), "{tabs:?}");
         }
+    }
+
+    /// `editorGroupView.ts` `doCloseEditors`: several tabs closed together emit their `EDITOR_CLOSE` events
+    /// in tab order, each with the index it had when it closed, rather than in reverse order.
+    #[test]
+    fn closing_several_tabs_sends_close_operations_in_tab_order() {
+        let (sender, receiver) = channel();
+        let mut sync = HostSync::new(sender);
+        let mut group = EditorGroup::default();
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+            group.open(document(&format!("/w/{name}"), "plaintext"), false);
+        }
+        sync.send_tabs(&group);
+        let _ = drain(&receiver);
+        group.close(1); // b
+        group.close(1); // c
+        sync.send_tabs(&group);
+        let closes: Vec<_> = drain(&receiver).iter().filter(|message| message.method == "$acceptTabOperation" && message.args[0]["kind"] == TAB_CLOSE)
+            .map(|message| (message.args[0]["index"].clone(), message.args[0]["tabDto"]["input"]["uri"]["path"].clone())).collect();
+        assert_eq!(closes, [(json!(1), json!("/w/b.txt")), (json!(1), json!("/w/c.txt"))]);
+    }
+
+    /// mainThreadEditorTabs.ts `_onDidGroupActivate`: activating another group sends `$acceptTabGroupUpdate`
+    /// instead of rebuilding the tab model, so tabs closed by the same change still emit their `TAB_CLOSE` events.
+    #[test]
+    fn activating_another_group_keeps_tab_close_events() {
+        let (sender, receiver) = channel();
+        let mut sync = HostSync::new(sender);
+        let mut group = EditorGroup::default();
+        group.open(document("/w/a.txt", "plaintext"), false);
+        let other = group.add_group(false);
+        group.columns = vec![0, other];
+        group.activate_group(other);
+        group.open(document("/w/d.txt", "plaintext"), false);
+        group.open(document("/w/e.txt", "plaintext"), false);
+        sync.send_tabs(&group);
+        let _ = drain(&receiver);
+        assert_eq!(sync.active_group, other);
+
+        group.close(0); // d in the active group
+        group.activate_group(0);
+        sync.send_tabs(&group);
+        let sent = drain(&receiver);
+        assert!(!sent.iter().any(|message| message.method == "$acceptEditorTabModel"), "no structural change: {sent:?}");
+        let update = sent.iter().find(|message| message.method == "$acceptTabGroupUpdate").expect("the newly active group updates");
+        assert_eq!((update.args[0]["groupId"].clone(), update.args[0]["isActive"].clone()), (json!(0), json!(true)));
+        let closes: Vec<_> = sent.iter().filter(|message| message.method == "$acceptTabOperation" && message.args[0]["kind"] == TAB_CLOSE)
+            .map(|message| (message.args[0]["index"].clone(), message.args[0]["tabDto"]["input"]["uri"]["path"].clone())).collect();
+        assert_eq!(closes, [(json!(0), json!("/w/d.txt"))]);
     }
 
     /// rscode#535: an extension resolved `..` of the Welcome page's URI and asked for a recursive watch of the
