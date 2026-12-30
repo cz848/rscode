@@ -33,7 +33,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows::Native;
 #[cfg(target_os = "windows")]
-pub use windows::{ClipView, Retained, View, place, supported};
+pub use windows::{ClipView, Retained, View, cut_overlays, overlay_box, place, supported};
 #[cfg(target_os = "linux")]
 pub use linux::set_popup_theme;
 

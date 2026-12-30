@@ -99,7 +99,6 @@ impl<'a> KeyEvent<'a> {
         Self { keystroke, code: None, shift: shift || keystroke.modifiers.shift, repeat: false, release }
     }
 
-    #[cfg(target_os = "macos")]
     pub fn is_numpad(&self) -> bool {
         self.code.and_then(numpad_code).is_some()
     }

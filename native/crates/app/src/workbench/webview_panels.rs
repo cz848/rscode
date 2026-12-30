@@ -9,7 +9,7 @@ use std::rc::Rc;
 use exthost::session::{URL_PROTOCOL, VSBUFFER_KEY};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui::{Bounds, Context, Div, FocusHandle, Keystroke, Modifiers, Pixels, Window, canvas, div, prelude::*};
+use gpui::{App, Bounds, Context, Div, FocusHandle, Keystroke, Modifiers, Pixels, Window, canvas, div, prelude::*};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 

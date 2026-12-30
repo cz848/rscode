@@ -261,11 +261,6 @@ pub(super) fn cancel_pastes(view: &Rc<Offscreen>) {
 /// Run by `pump_gtk` after GTK's events, with the `App`: hands GPUI the text a page copied, and pastes GPUI's
 /// clipboard directly into each waiting view whose committed document has not changed since queueing.
 pub(super) fn sync(cx: &mut App) {
-    let (holder, page_copied) = HOLDER.get().look(gdk::selection_owner_get(&gdk::Atom::intern("CLIPBOARD")).is_some());
-    HOLDER.set(holder);
-    if page_copied {
-        read_page_copy();
-    }
     let (pastes, copied) = PENDING.with(|pending| {
         let mut pending = pending.borrow_mut();
         (std::mem::take(&mut pending.pastes), pending.copied.take())
@@ -351,19 +346,21 @@ pub(super) fn paste_script(image: Option<(&str, &[u8])>, text: Option<&str>, exp
 /// What GPUI's clipboard offers a Wayland webview: its text, else its image in the image's own format, else nothing.
 #[derive(Debug, PartialEq)]
 enum Offer {
+    Empty,
     Text(String),
     Image { mime: &'static str, bytes: Vec<u8> },
 }
 
 impl Offer {
-    fn of(item: &ClipboardItem) -> Option<Self> {
+    fn of(item: Option<&ClipboardItem>) -> Self {
+        let Some(item) = item else { return Offer::Empty };
         if let Some(text) = item.text() {
-            return Some(Offer::Text(text));
+            return Offer::Text(text);
         }
         item.entries().iter().find_map(|entry| match entry {
             ClipboardEntry::Image(image) => Some(Offer::Image { mime: image.format.mime_type(), bytes: image.bytes.clone() }),
             _ => None,
-        })
+        }).unwrap_or(Offer::Empty)
     }
 }
 

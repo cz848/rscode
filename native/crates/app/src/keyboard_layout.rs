@@ -29,6 +29,12 @@ pub fn keymap_id() -> usize {
     0
 }
 
+/// Whether an input method is composing; only macOS queries its input source here.
+#[cfg(not(target_os = "macos"))]
+pub fn input_method_active() -> bool {
+    false
+}
+
 /// The DOM codes with a macOS virtual key code, in the order of chromium's dom_code_data.inc that native-keymap
 /// walks (and so the order of the mapping's keys).
 #[cfg(target_os = "macos")]

@@ -3355,9 +3355,11 @@ mod tests {
             real_root: PathBuf::from(r"\\?\C:\Repo"),
             recursive: true,
             excludes: vec![glob::parse("**/build/**", glob::Options { ignore_case: true, ..glob::Options::default() })],
+            patterns: Vec::new(),
             registered: true,
             suspended: false,
             missing: false,
+            cut_short: Arc::default(),
         };
         assert_eq!(watch.covers(Path::new(r"\\?\c:\repo\src\main.rs")), Some(PathBuf::from(r"C:\Repo\src\main.rs")));
         assert_eq!(watch.covers(Path::new(r"c:\repo\Build\out.exe")), None);
