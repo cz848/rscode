@@ -250,14 +250,18 @@ fn the_editor_limit_confirms_kill(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.auxiliary_windows.main_window = Some(window.window_handle());
         workbench.skip_dialogs = false;
-        // A deterministic shell for the background job: cmd.exe starts a child the same way on every profile.
         if cfg!(windows) {
-            workbench.settings.lock().unwrap().update_value_derived(&crate::terminal::profiles::setting("defaultProfile"), Some(&json!("Command Prompt"))).unwrap();
+            // The command the terminal tests use for a background job: cmd.exe runs it on launch, with no typed input.
+            let shell = format!("{}\\System32\\cmd.exe", std::env::var("windir").unwrap());
+            let profiles = json!({ "Background Job": { "path": shell, "args": ["/c", "start /b ping -n 31 127.0.0.1 >nul & echo started & set /p line="] } });
+            workbench.settings.lock().unwrap().update_value_derived(&crate::terminal::profiles::setting("profiles"), Some(&profiles)).unwrap();
+            workbench.settings.lock().unwrap().update_value_derived(&crate::terminal::profiles::setting("defaultProfile"), Some(&json!("Background Job"))).unwrap();
         }
         workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
         let id = workbench.active_terminal_editor().unwrap();
-        let start = if cfg!(windows) { "start /b ping -n 31 127.0.0.1 >nul & echo started\n" } else { "sleep 30 & echo started\n" };
-        workbench.terminal_view.instance_mut(id).unwrap().send_text(start, false);
+        if !cfg!(windows) {
+            workbench.terminal_view.instance_mut(id).unwrap().send_text("sleep 30 & echo started\n", false);
+        }
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -265,7 +269,10 @@ fn the_editor_limit_confirms_kill(cx: &mut TestAppContext) {
         if workbench.read_with(cx, |workbench, _| workbench.terminal_view.editor_instances.iter().any(|id| workbench.terminal_view.instance(*id).is_some_and(|instance| instance.has_child_processes()))) {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "the shell started the background job");
+        if std::time::Instant::now() >= deadline {
+            let state = workbench.read_with(cx, |workbench, _| workbench.terminal_view.editor_instances.iter().filter_map(|id| workbench.terminal_view.instance(*id)).map(|instance| format!("pid={:?} spawn_error={:?} shell={:?} args={:?}", instance.pid, instance.spawn_error, instance.launch.executable, instance.launch.args)).collect::<Vec<_>>());
+            panic!("the shell started the background job: {state:?}");
+        }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     for file in ["a.txt", "b.txt"] {
