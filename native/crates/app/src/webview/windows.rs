@@ -176,13 +176,21 @@ impl Host {
 
 /// Fills an overlay's box, its 1px border too, and marks it for `cut_overlays`.
 pub fn overlay_box() -> impl IntoElement {
-    canvas(|bounds, window, _| OVERLAYS.with_borrow_mut(|overlays| overlays.push((gpui_hwnd(window), physical(window, bounds)))), |_, _, _, _| {}).absolute().inset(px(-1.))
+    canvas(|bounds, window, _| {
+        if let Some(hwnd) = gpui_hwnd(window) {
+            OVERLAYS.with_borrow_mut(|overlays| overlays.push((hwnd, physical(window, bounds))));
+        }
+    }, |_, _, _, _| {}).absolute().inset(px(-1.))
 }
 
 /// In a window's root: cuts the overlays of the frame out of the window's webviews. It runs in paint, after the
 /// prepaint that placed the webviews and marked the overlays.
 pub fn cut_overlays() -> impl IntoElement {
-    canvas(|_, _, _| {}, |_, _, window, _| cut_out_of_webviews(gpui_hwnd(window))).absolute().size_0()
+    canvas(|_, _, _| {}, |_, _, window, _| {
+        if let Some(hwnd) = gpui_hwnd(window) {
+            cut_out_of_webviews(hwnd);
+        }
+    }).absolute().size_0()
 }
 
 fn cut_out_of_webviews(parent: HWND) {
@@ -220,7 +228,7 @@ pub(super) struct Native {
 
 impl Native {
     pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
-        let parent = gpui_hwnd(window);
+        let parent = gpui_hwnd(window).expect("an open window has a handle");
         let host = Rc::new(Host { hwnd: child_window(parent), ..Host::default() });
         HOSTS.with_borrow_mut(|hosts| hosts.push(Rc::downgrade(&host)));
         create(host.clone(), resources, url, window.focus_request_generation_reader());
@@ -765,7 +773,7 @@ impl ClipView {
 
     /// A hidden clip window over `window` holding `webview`.
     pub fn new(window: &Window, webview: &Webview) -> Retained<Self> {
-        let parent = gpui_hwnd(window);
+        let parent = gpui_hwnd(window).expect("an open window has a handle");
         let hwnd = child_window(parent);
         let host = &webview.native.host;
         // SAFETY: both windows are alive and of this thread.
@@ -867,10 +875,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
     }
 }
 
-fn gpui_hwnd(window: &Window) -> HWND {
-    let handle = HasWindowHandle::window_handle(window).expect("an open window has a handle");
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else { unreachable!("GPUI on Windows has Win32 handles") };
-    HWND(handle.hwnd.get() as *mut std::ffi::c_void)
+/// The Win32 window of a GPUI window; none on GPUI's test platform, which has no native window.
+fn gpui_hwnd(window: &Window) -> Option<HWND> {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut std::ffi::c_void)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

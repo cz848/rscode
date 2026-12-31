@@ -67,7 +67,7 @@ pub const DRAWN_BY_GPUI: bool = cfg!(target_os = "linux");
 
 /// Whether a native view hides while an overlay is open. On Windows the overlay's box is cut out of it instead
 /// (`overlay_box`, `cut_overlays` in windows.rs).
-#[allow(dead_code)]
+#[allow(dead_code, reason = "no caller on any platform yet")]
 pub const HIDDEN_BY_OVERLAYS: bool = cfg!(target_os = "macos");
 
 /// Marks the box of an overlay the webviews stay visible beside: windows.rs cuts it out of them.

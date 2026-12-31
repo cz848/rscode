@@ -1510,7 +1510,12 @@ fn startup_settings_match_the_default_profile() {
         }
         let startup = startup_settings(&root);
         let full = Settings::load(Registry::with_extensions(&[]), user.clone(), None);
-        for (key, default) in [("window.restoreWindows", json!("all")), ("window.restoreFullscreen", json!(false)), ("application.shellEnvironmentResolutionTimeout", json!(10))] {
+        let mut defaults = vec![("window.restoreWindows", json!("all")), ("window.restoreFullscreen", json!(false))];
+        // desktop.contribution.ts: `included: !isWindows`.
+        if !cfg!(windows) {
+            defaults.push(("application.shellEnvironmentResolutionTimeout", json!(10)));
+        }
+        for (key, default) in defaults {
             assert_eq!(startup.get_value(Some(key)).or(Some(default)), full.get_value(Some(key), &Overrides::default()), "{key} in {content:?}");
         }
     }

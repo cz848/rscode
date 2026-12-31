@@ -192,6 +192,8 @@ fn stopping_an_extension_interrupts_its_running_call() {
 fn a_call_past_the_guest_time_limit_traps_and_the_next_starts_fresh() {
     let limits = Limits { guest: Duration::from_secs(1), ..Limits::default() };
     let setup = setup_with_limits("api-0.7", json!({ "fixture-ls.settings": { "spin": true } }), limits);
+    // Compile and instantiate the guest before timing the call: the assertion bounds the call, not the wasmtime build.
+    block_on(setup.extension.language_server_initialization_options("fixture-ls".into(), "TOML".into(), setup.project.clone())).unwrap();
     let started = Instant::now();
     let error = block_on(setup.extension.language_server_command("fixture-ls".into(), "TOML".into(), setup.project.clone())).unwrap_err();
     assert_eq!(error.message, "the extension ran for more than 1 seconds");

@@ -107,10 +107,9 @@ fn kerberos_spn(url: &str, spn_config: Option<&str>) -> Option<String> {
 }
 
 fn sanitize_proxy_authorization(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty() && !value.contains(['\r', '\n', '\0']))
-        .map(str::to_owned)
+    let value = value?;
+    let trimmed = value.trim();
+    (!trimmed.is_empty() && !value.contains(['\r', '\n', '\0'])).then(|| trimmed.to_owned())
 }
 
 pub fn current_proxy_authorization() -> Option<String> {
