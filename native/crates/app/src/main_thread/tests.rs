@@ -531,7 +531,7 @@ fn a_file_system_provider_wins_over_a_content_provider() {
     let mut session = Session::new(host);
     session.files = Some(exthost::main_thread_files::MainThreadFiles::new(&Default::default(), &[], settings, Inbox::default().waker(), std::sync::Arc::new(|_: &_| {})));
     let extensions = WindowExtensions { builtins: Vec::new(), user: UserExtensions::new(std::env::temp_dir(), "1.151.0"), running: Vec::new(), proposed_api: ProposedApi::unbuilt() };
-    let mut main_thread = WorkbenchMainThread::new(futures::channel::mpsc::unbounded().0, WorkbenchOutbox::new(std::sync::mpsc::channel().1, futures::channel::mpsc::unbounded().0), extensions);
+    let main_thread = WorkbenchMainThread::new(futures::channel::mpsc::unbounded().0, WorkbenchOutbox::new(std::sync::mpsc::channel().1, futures::channel::mpsc::unbounded().0), extensions);
     let resource = files::user_data::to_user_data_resource(&files::Resource::from_fs_path(&user.join("a.txt")));
     main_thread.host_requests.content_providers.lock().unwrap().register(json!(1), resource.scheme.clone());
     main_thread.host_requests.content_providers.lock().unwrap().register(json!(2), "jar".into());

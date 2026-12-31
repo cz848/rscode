@@ -2,8 +2,6 @@
 //! inserted snippet's session, which follows the input's edits, and the moves between its placeholders. An input has one
 //! cursor, so the other placeholders of the current index take the text of the one it is in.
 
-use std::ops::Range;
-
 use gpui::{Context, MouseButton, Window, div, prelude::*, px};
 use serde_json::json;
 

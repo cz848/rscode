@@ -700,10 +700,13 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::editor::{Position, Selection, TextDocument};
+    use crate::editor::{Position, Selection};
+    #[cfg(not(windows))]
+    use crate::editor::TextDocument;
     use crate::host_sync::HostSync;
     use crate::languages::Languages;
     use crate::theme::load_theme;
+    #[cfg(not(windows))]
     use crate::workbench::host_requests::snippet_edits;
 
     /// A folder with `a.txt` holding `word`, a user `plaintext.json` with a surrounding and a plain snippet.

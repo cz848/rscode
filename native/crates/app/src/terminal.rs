@@ -1115,6 +1115,7 @@ pub fn create_environment(base: impl Iterator<Item = (String, String)>, override
     create_environment_from(base, overrides, version, locale, detect_locale, cfg!(windows))
 }
 
+#[cfg(test)]
 pub(crate) fn create_environment_for(base: impl Iterator<Item = (String, String)>, overrides: &[HashMap<String, Option<String>>], version: &str, locale: &str, detect_locale: &str, windows: bool) -> HashMap<String, String> {
     let overrides: Vec<Vec<(String, Option<String>)>> = overrides.iter().map(|layer| layer.iter().map(|(key, value)| (key.clone(), value.clone())).collect()).collect();
     create_environment_from(base, &overrides, version, locale, detect_locale, windows)

@@ -67,6 +67,7 @@ pub const DRAWN_BY_GPUI: bool = cfg!(target_os = "linux");
 
 /// Whether a native view hides while an overlay is open. On Windows the overlay's box is cut out of it instead
 /// (`overlay_box`, `cut_overlays` in windows.rs).
+#[allow(dead_code)]
 pub const HIDDEN_BY_OVERLAYS: bool = cfg!(target_os = "macos");
 
 /// Marks the box of an overlay the webviews stay visible beside: windows.rs cuts it out of them.
@@ -153,7 +154,8 @@ impl Webview {
     pub(crate) fn for_focus_test(got_focus: Rc<std::cell::Cell<Option<u64>>>, keyboard: Rc<std::cell::Cell<bool>>) -> Self {
         let native = Native::for_focus_test(got_focus, keyboard);
         let resources = Rc::new(Resources { id: String::new(), pre_dir: PathBuf::new(), roots: RefCell::default(), events: futures::channel::mpsc::unbounded().0 });
-        Self { native, resources, pending: None }
+        let instance_id = NEXT_WEBVIEW_INSTANCE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self { instance_id, native, resources, pending: None }
     }
 
     /// A hidden webview over `window` loading the host page; `origin` is the webview's `this.origin`, the salt of its host name.

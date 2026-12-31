@@ -2,7 +2,6 @@
 //! (`window.createTerminal`, pseudoterminals, `sendText`, the terminal events) and shell integration
 //! (`TerminalShellIntegration`, the execution events), over the Terminal view's instances.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

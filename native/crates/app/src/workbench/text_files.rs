@@ -1727,6 +1727,7 @@ pub(super) fn stat(path: &Path) -> Option<Stat> {
 }
 
 /// The answer of a save that finished without waiting, as a file save does.
+#[cfg(test)]
 pub(super) fn saved_now(mut saved: oneshot::Receiver<bool>) -> Option<bool> {
     saved.try_recv().ok().flatten()
 }

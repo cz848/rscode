@@ -897,20 +897,20 @@ fn activity_bar_arrows_reach_the_global_bar_and_back_without_wrapping(cx: &mut T
         let last = items.last().unwrap().clone();
         (first, last)
     });
-    workbench.update_in(cx, |workbench, window, cx| window.focus(&first, cx));
+    workbench.update_in(cx, |_workbench, window, cx| window.focus(&first, cx));
     cx.simulate_keystrokes("right");
     cx.run_until_parked();
     assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_action_bar(window)), Some("global-activity"));
 
     cx.simulate_keystrokes("up");
     cx.run_until_parked();
-    workbench.update_in(cx, |workbench, window, _| assert!(last.is_focused(window), "Up on the global bar focuses the last activity item"));
+    workbench.update_in(cx, |_workbench, window, _| assert!(last.is_focused(window), "Up on the global bar focuses the last activity item"));
 
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
     assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.focused_action_bar(window)), Some("global-activity"), "Down on the last item moves to the global bar without wrapping");
 
-    workbench.update_in(cx, |workbench, window, cx| window.focus(&first, cx));
+    workbench.update_in(cx, |_workbench, window, cx| window.focus(&first, cx));
     cx.simulate_keystrokes("up");
     cx.run_until_parked();
     workbench.update_in(cx, |_, window, _| assert!(first.is_focused(window), "Up on the first item with no compact menu does not wrap"));
