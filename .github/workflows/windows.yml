@@ -24,6 +24,11 @@ defaults:
   run:
     shell: bash
 
+# Debug info is most of target/'s size and nothing in CI reads it; without it the test build and the Rust cache stay
+# smaller.
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+
 jobs:
   windows:
     if: ${{ !inputs.release || github.ref == 'refs/heads/main' || github.ref_type == 'tag' }}
@@ -37,8 +42,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
         with:
-          # Windows runs manually; saving its 1.6 GB Rust cache into the shared 10 GB pool evicts ci.yml's caches.
-          save-rust-cache: false
+          # Keep the Rust cache between runs: restoring the compiled dependencies avoids the cold release and test
+          # builds. This repository's Actions cache holds only the Zig archive.
+          save-rust-cache: true
       - run: cargo build --release -p app --locked
         working-directory: native
       # Every failing test in one run, not only the first failing binary's.
