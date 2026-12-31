@@ -179,7 +179,7 @@ jobs:
             Write-Host "setup-launched rscode.exe (PID $($launched.Id)): RedirectionTrust flags = $policy"
           } finally {
             # Own the cleanup even if the check above failed; this directory is private to the step.
-            if ($launched) { & taskkill /PID $launched.Id /T /F 2>$null | Out-Null }
+            if ($launched) { & taskkill /PID $launched.Id /T /F 2>$null | Out-Null; $global:LASTEXITCODE = 0 }
             Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*rscode-redirectionguard*' } | Stop-Process -Force -ErrorAction SilentlyContinue
             if (Test-Path "$app\unins000.exe") {
               $uninstall = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait
