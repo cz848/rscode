@@ -1539,7 +1539,7 @@ fn scm_tree_indentation_aligns_folder_and_file_icons_and_respects_tree_indent(cx
     };
     draw(cx);
 
-    let nested_folder = if cfg!(windows) { "scm-folder-0-1-src\\nested-icon" } else { "scm-folder-0-1-src/nested-icon" };
+    let nested_folder = "scm-folder-0-1-src/nested-icon";
     let nested_folder_icon = cx.debug_bounds(nested_folder).expect("folder icon drawn");
     let sibling_file_icon = cx.debug_bounds("scm-resource-icon-0-1-2").expect("sibling file icon drawn");
     let child_file_icon = cx.debug_bounds("scm-resource-icon-0-1-1").expect("child file icon drawn");

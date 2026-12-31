@@ -318,7 +318,7 @@ mod tests {
         assert!(!printable_insert(Some(0..2), "ấ", Some(0..1)));
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     #[gpui::test]
     fn linux_terminal_ime_commits_only_to_its_focused_pane(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

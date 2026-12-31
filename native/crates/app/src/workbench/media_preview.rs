@@ -1116,7 +1116,7 @@ mod tests {
         let tabs = |cx: &mut gpui::VisualTestContext| {
             workbench.read_with(cx, |workbench, _| {
                 let resource = |editor: &crate::editor::OpenEditor| match workbench.webview_panels.panels.iter().find(|panel| panel.shows(editor)) {
-                    Some(panel) => (panel.view_type.clone(), PathBuf::from(&panel.media.as_ref().unwrap().resource.path), false),
+                    Some(panel) => (panel.view_type.clone(), files::disk::fs_path(&panel.media.as_ref().unwrap().resource), false),
                     None => (String::new(), editor.document().path.clone(), editor.document().open_error.is_some()),
                 };
                 (workbench.editors.editors.iter().map(resource).collect::<Vec<_>>(), workbench.editors.active_index())

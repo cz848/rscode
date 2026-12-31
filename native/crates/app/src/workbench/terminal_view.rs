@@ -2119,7 +2119,7 @@ impl Workbench {
     /// What `TerminalLabelComputer` reads besides the instance: its workspace folder, multi-root, and the home.
     fn terminal_label_context(&self, instance: &TerminalInstance) -> (Option<std::path::PathBuf>, Option<String>, bool, String) {
         let workspace = self.workspace();
-        let launch_folder = workspace.and_then(|workspace| workspace.folders.iter().filter(|folder| folder.holds_file(&instance.launch.cwd)).max_by_key(|folder| folder.fs_path().as_os_str().len()));
+        let launch_folder = workspace.and_then(|workspace| workspace.folders.iter().filter(|folder| folder.holds_file(&instance.launch.cwd)).max_by_key(|folder| folder.depth()));
         // The fallback is the root active when the terminal first resolves a title (its launch), recorded
         // once: switching files between roots must not rename a terminal launched outside every folder.
         // No root yet records nothing, so a folder added later still becomes the fallback. The folder

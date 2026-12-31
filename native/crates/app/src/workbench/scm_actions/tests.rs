@@ -508,7 +508,7 @@ fn the_changes_tree_aligns_a_files_icon_with_a_folders_icon(cx: &mut TestAppCont
     });
     cx.run_until_parked();
     // The folder row's selectors carry the path's display form, platform separator included.
-    let folder_icon = if cfg!(windows) { "scm-folder-0-2-lib\\sub-icon" } else { "scm-folder-0-2-lib/sub-icon" };
+    let folder_icon = "scm-folder-0-2-lib/sub-icon";
     let folder = cx.debug_bounds(folder_icon).expect("the tree shows the lib folder's icon");
     let file = cx.debug_bounds("scm-resource-icon-0-2-2").expect("the tree shows the root file's icon");
     assert_eq!(f32::from(file.origin.x - folder.origin.x), 0., "a file's icon lines up with a folder's icon at the same depth");
@@ -709,8 +709,10 @@ fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContex
     let dir = std::env::temp_dir().join(format!("code-gpui-scm-active-resource-repo-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
-    let root = dir.to_string_lossy().to_string();
-    request(&workbench, cx, "$registerSourceControl", register(3, &root));
+    let file_uri = |path: &Path| crate::uri::Uri::file(&path.to_string_lossy()).to_json();
+    let mut args = register(3, "");
+    args[4] = file_uri(&dir);
+    request(&workbench, cx, "$registerSourceControl", args);
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
     cx.run_until_parked();
     let keys = |cx: &mut VisualTestContext| {
@@ -720,7 +722,7 @@ fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContex
         })
     };
     assert_eq!(keys(cx), (Some(json!(false)), Some(json!("scm3"))));
-    let raw = json!([1, { "scheme": "file", "path": format!("{root}/a.txt") }, [null, null], "Modified", false, false, "", null, null, null]);
+    let raw = json!([1, file_uri(&dir.join("a.txt")), [null, null], "Modified", false, false, "", null, null, null]);
     request(&workbench, cx, "$registerGroups", vec![json!(3), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
     assert_eq!(keys(cx), (Some(json!(true)), Some(json!("scm3"))));
     std::fs::remove_dir_all(dir).unwrap();

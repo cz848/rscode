@@ -252,7 +252,8 @@ fn the_editor_limit_confirms_kill(cx: &mut TestAppContext) {
         workbench.skip_dialogs = false;
         workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
         let id = workbench.active_terminal_editor().unwrap();
-        workbench.terminal_view.instance_mut(id).unwrap().send_text("sleep 30 & echo started\n", false);
+        let start = if cfg!(windows) { "Start-Process ping -ArgumentList '-n','31','127.0.0.1' -WindowStyle Hidden\n" } else { "sleep 30 & echo started\n" };
+        workbench.terminal_view.instance_mut(id).unwrap().send_text(start, false);
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
