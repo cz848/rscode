@@ -22,7 +22,8 @@ await Promise.all(packages.map(async name => {
 	if (`sha512-${new Bun.CryptoHasher('sha512').update(archive).digest('base64')}` !== integrity) {
 		throw new Error(`Integrity mismatch for ${name}@${version}`);
 	}
-	const dest = join(root, 'node_modules', name);
+	// Git Bash's tar on Windows reads forward slashes; a backslash path is taken as escapes.
+	const dest = join(root, 'node_modules', name).replaceAll('\\', '/');
 	await mkdir(dest, { recursive: true });
 	await $`tar -xz -C ${dest} --strip-components=1 -f - < ${archive}`;
 }));

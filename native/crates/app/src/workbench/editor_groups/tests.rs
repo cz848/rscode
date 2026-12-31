@@ -250,9 +250,13 @@ fn the_editor_limit_confirms_kill(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.auxiliary_windows.main_window = Some(window.window_handle());
         workbench.skip_dialogs = false;
+        // A deterministic shell for the background job: cmd.exe starts a child the same way on every profile.
+        if cfg!(windows) {
+            workbench.settings.lock().unwrap().update_value_derived(&crate::terminal::profiles::setting("defaultProfile"), Some(&json!("Command Prompt"))).unwrap();
+        }
         workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
         let id = workbench.active_terminal_editor().unwrap();
-        let start = if cfg!(windows) { "Start-Process ping -ArgumentList '-n','31','127.0.0.1' -WindowStyle Hidden\n" } else { "sleep 30 & echo started\n" };
+        let start = if cfg!(windows) { "start /b ping -n 31 127.0.0.1 >nul & echo started\n" } else { "sleep 30 & echo started\n" };
         workbench.terminal_view.instance_mut(id).unwrap().send_text(start, false);
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
