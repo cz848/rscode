@@ -34,6 +34,9 @@ jobs:
     if: ${{ !inputs.release || github.ref == 'refs/heads/main' || github.ref_type == 'tag' }}
     runs-on: windows-latest
     timeout-minutes: 240
+    env:
+      # Thin LTO instead of the release profile's fat LTO: the final link dominates this build's time.
+      CARGO_PROFILE_RELEASE_LTO: thin
     steps:
       # The runners check out with CRLF, which port/patches/*.patch and the tests' fixtures do not expect, and upstream's
       # `* text=auto` follows core.eol: a CRLF pre/index.html misses its CSP script hash and no webview loads;
